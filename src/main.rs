@@ -1,0 +1,325 @@
+mod capture;
+mod output;
+mod spotlight;
+mod view;
+
+use std::time::Instant;
+
+use anyhow::{Context, Result, ensure};
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
+        wl_shm::WlShm, wl_subcompositor::WlSubcompositor, wl_surface,
+    },
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self as layer, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
+
+#[derive(Default)]
+struct App {
+    outputs: Vec<(wl_output::WlOutput, output::Rect)>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    capture: capture::Capture,
+    size: Option<(u32, u32)>,
+    pointer: Option<wl_pointer::WlPointer>,
+    cursor: (f64, f64),
+    camera: view::Camera,
+    spotlight: spotlight::Spotlight,
+    ctrl: bool,
+    frame_pending: bool,
+    quit: bool,
+}
+
+fn main() -> Result<()> {
+    let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
+    let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
+    let qh = queue.handle();
+    let mut app = App::default();
+
+    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
+    let shell: ZwlrLayerShellV1 = globals
+        .bind(&qh, 1..=1, ())
+        .context("layer shell unavailable")?;
+    let viewporter: wp_viewporter::WpViewporter = globals
+        .bind(&qh, 1..=1, ())
+        .context("viewporter unavailable")?;
+    let _seat: wl_seat::WlSeat = globals.bind(&qh, 5..=5, ()).context("no Wayland seat")?;
+    let output = app.cursor_output(&globals, &mut queue)?;
+    ensure!(app.keyboard.is_some(), "no keyboard available for Esc");
+
+    // Capture before mapping the layer so the snapshot cannot include itself.
+    let shm: WlShm = globals.bind(&qh, 1..=1, ())?;
+    let buffer = app.snapshot(&globals, &mut queue, &output, &shm)?;
+    let surface = compositor.create_surface(&qh, ());
+    let transform = app.capture.transform.context("missing frame transform")?;
+    surface.set_buffer_transform(transform);
+    let (w, h) = app.capture.size;
+    use wl_output::Transform;
+    let pixels = match transform {
+        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => (h, w),
+        _ => (w, h),
+    };
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
+    let layer = shell.get_layer_surface(
+        &surface,
+        Some(&output),
+        Layer::Overlay,
+        "woom".into(),
+        &qh,
+        (),
+    );
+    layer.set_anchor(Anchor::all());
+    layer.set_size(0, 0);
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    surface.commit();
+
+    let subcompositor: WlSubcompositor = globals
+        .bind(&qh, 1..=1, ())
+        .context("subsurfaces unavailable")?;
+    let mut overlay =
+        spotlight::Overlay::new(&qh, &compositor, &subcompositor, &viewporter, &surface);
+    let mut drawn = (None, app.camera.view);
+    let mut last_mask = None;
+    let mut last_cursor = app.cursor;
+    while !app.quit {
+        queue.blocking_dispatch(&mut app)?;
+        ensure!(app.keyboard.is_some(), "keyboard disconnected");
+        if app.quit {
+            break;
+        }
+        let Some(size @ (width, height)) = app.size else {
+            continue;
+        };
+        ensure!(width > 0 && height > 0, "invalid layer dimensions");
+        let mask = app.spotlight.mask(size);
+        let resized = drawn.0 != app.size;
+        let rebuild = last_mask != mask || (resized && mask.is_some());
+        let moved = mask.is_some() && last_cursor != app.cursor;
+        let animate = app.camera.animating() || app.spotlight.animating();
+        if app.frame_pending
+            || (!animate && !rebuild && !moved && drawn == (app.size, app.camera.view))
+        {
+            continue;
+        }
+        if resized {
+            viewport.set_destination(width.try_into()?, height.try_into()?);
+            surface.attach(Some(&buffer), 0, 0);
+        }
+        if animate || moved {
+            surface.frame(&qh, ());
+            app.frame_pending = true;
+        }
+        if rebuild || moved {
+            overlay.update(&qh, &shm, size, mask, app.cursor, rebuild)?;
+            last_mask = mask;
+            last_cursor = app.cursor;
+        }
+        if drawn != (app.size, app.camera.view) {
+            let (x, y, w, h) = app.camera.view.source(pixels);
+            viewport.set_source(x, y, w, h);
+            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            drawn = (app.size, app.camera.view);
+        }
+        surface.commit();
+    }
+    Ok(())
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        app.frame_pending = false;
+        let now = Instant::now();
+        app.camera.advance(now);
+        app.spotlight.advance(now);
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: layer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            layer::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer.ack_configure(serial);
+                app.size = Some((width, height));
+            }
+            layer::Event::Closed => app.quit = true,
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for App {
+    fn event(
+        app: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            if !caps.contains(wl_seat::Capability::Keyboard) {
+                if let Some(keyboard) = app.keyboard.take() {
+                    keyboard.release();
+                }
+            } else if app.keyboard.is_none() {
+                app.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+            if !caps.contains(wl_seat::Capability::Pointer) {
+                if let Some(pointer) = app.pointer.take() {
+                    pointer.release();
+                }
+                app.camera.cancel_drag();
+            } else if app.pointer.is_none() {
+                app.pointer = Some(seat.get_pointer(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_pointer::{Axis, ButtonState, Event};
+        const BTN_LEFT: u32 = 0x110;
+        let Some((width, height)) = app.size else {
+            return;
+        };
+        match event {
+            Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => app.cursor = (surface_x / f64::from(width), surface_y / f64::from(height)),
+            Event::Motion {
+                time,
+                surface_x,
+                surface_y,
+            } => {
+                let x = surface_x / f64::from(width);
+                let y = surface_y / f64::from(height);
+                app.camera.drag(x - app.cursor.0, y - app.cursor.1, time);
+                app.cursor = (x, y);
+            }
+            Event::Leave { .. } => app.camera.cancel_drag(),
+            Event::Button {
+                button: BTN_LEFT,
+                state: WEnum::Value(state),
+                time,
+                ..
+            } => match state {
+                ButtonState::Pressed => app.camera.press(time),
+                ButtonState::Released => app.camera.release(time, Instant::now()),
+                _ => (),
+            },
+            Event::Axis {
+                axis: WEnum::Value(Axis::VerticalScroll),
+                value,
+                ..
+            } => {
+                if app.ctrl && app.spotlight.enabled() {
+                    app.spotlight.resize(value, (width, height), Instant::now());
+                } else {
+                    app.camera.scroll(app.cursor, value, Instant::now());
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        const KEY_ESC: u32 = 1;
+        const KEY_0: u32 = 11;
+        const KEY_F: u32 = 33;
+        // shortcut: standard XKB Control bit, resolve by name for custom modifier maps.
+        const CONTROL: u32 = 1 << 2;
+        match event {
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                ..
+            } => {
+                app.ctrl = (mods_depressed | mods_latched | mods_locked) & CONTROL != 0;
+            }
+            wl_keyboard::Event::Key {
+                key: KEY_F,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => app.spotlight.toggle(Instant::now()),
+            wl_keyboard::Event::Key {
+                key: KEY_0,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            } => {
+                app.camera = view::Camera::default();
+            }
+            wl_keyboard::Event::Key {
+                key: KEY_ESC,
+                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ..
+            }
+            | wl_keyboard::Event::Leave { .. } => app.quit = true,
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(App: ignore wl_compositor::WlCompositor);
+delegate_noop!(App: ignore wl_surface::WlSurface);
+delegate_noop!(App: ignore ZwlrLayerShellV1);
+delegate_noop!(App: ignore wp_viewporter::WpViewporter);
+delegate_noop!(App: ignore wp_viewport::WpViewport);
