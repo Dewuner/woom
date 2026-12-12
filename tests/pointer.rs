@@ -44,28 +44,38 @@ fn virtual_pointer() {
         "2" => (960, 96, "1"),
         _ => unreachable!(),
     };
-    let snapshot = |path, delay_ms| {
+    let capture = |path, delay_ms, cursor: bool| {
         conn.roundtrip().unwrap();
         sleep(Duration::from_millis(delay_ms));
+        let mut grim = Command::new("grim");
+        if cursor {
+            grim.arg("-c");
+        }
         assert!(
-            Command::new("grim")
-                .args([
-                    "-t",
-                    "ppm",
-                    "-s",
-                    scale,
-                    "-o",
-                    &format!("HEADLESS-{target}"),
-                    path
-                ])
-                .status()
-                .unwrap()
-                .success()
+            grim.args([
+                "-t",
+                "ppm",
+                "-s",
+                scale,
+                "-o",
+                &format!("HEADLESS-{target}"),
+                path
+            ])
+            .status()
+            .unwrap()
+            .success()
         );
     };
+    let snapshot = |path, delay_ms| capture(path, delay_ms, false);
+    let move_to = |px, py| {
+        pointer.motion_absolute(100, px, py, 1440, 500);
+        pointer.frame();
+    };
+    // Headless Sway composites the software cursor even without grim -c.
+    // Park it on the other output for pixel-exact comparisons.
+    let park = || move_to(if target == "1" { 960 } else { 200 }, 100);
     queue.roundtrip(&mut Device).unwrap();
-    pointer.motion_absolute(1, x, y, 1440, 500);
-    pointer.frame();
+    move_to(x, y);
     conn.roundtrip().unwrap();
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
@@ -88,11 +98,10 @@ fn virtual_pointer() {
             }
             panic!("missing key {key} press {count}");
         };
+        let offset = if target == "1" { 0 } else { 800 };
         let draw = |points: &[(u32, u32)]| {
-            let offset = if target == "1" { 0 } else { 800 };
             for (i, &(px, py)) in points.iter().enumerate() {
-                pointer.motion_absolute(100, offset + px, py, 1440, 500);
-                pointer.frame();
+                move_to(offset + px, py);
                 if i == 0 {
                     pointer.button(100, 0x111, ButtonState::Pressed);
                     pointer.frame();
@@ -100,16 +109,21 @@ fn virtual_pointer() {
             }
             pointer.button(150, 0x111, ButtonState::Released);
             pointer.frame();
+            park();
         };
         wait_key(11, 2);
         draw(&[(80, 200), (120, 160), (160, 200)]);
         snapshot("pen.ppm", 110);
+        move_to(offset + 220, 150);
+        conn.roundtrip().unwrap();
         wait_key(30, 1);
+        capture("cursor-arrow.ppm", 40, true);
         draw(&[(220, 150), (300, 150)]);
         snapshot("arrow.ppm", 110);
         wait_key(19, 1);
         draw(&[(480, 300), (360, 220)]);
         snapshot("rectangle.ppm", 110);
+        move_to(offset + 360, 220);
         pointer.axis_discrete(200, Axis::VerticalScroll, -10.0, -1);
         pointer.frame();
         snapshot("ink-zoom.ppm", 260);
@@ -118,6 +132,8 @@ fn virtual_pointer() {
         pointer.button(650, 0x110, ButtonState::Released);
         pointer.frame();
         snapshot("ink-pan.ppm", 120);
+        park();
+        conn.roundtrip().unwrap();
         wait_key(11, 3);
         snapshot("ink-reset.ppm", 110);
         for (index, path) in ["undo1.ppm", "undo2.ppm", "undo3.ppm"]
@@ -131,6 +147,7 @@ fn virtual_pointer() {
     }
     if env::var_os("LIGHT").is_some() {
         snapshot("spot.ppm", 160);
+        capture("cursor-spot.ppm", 0, true);
         pointer.axis_discrete(2, Axis::VerticalScroll, -10.0, -1);
         pointer.frame();
         snapshot("larger.ppm", 260);
@@ -145,10 +162,13 @@ fn virtual_pointer() {
         snapshot("lit-zoom.ppm", 260);
         return;
     }
+    capture("cursor.ppm", 0, true);
     pointer.axis_discrete(2, Axis::VerticalScroll, -10.0, -1);
     pointer.frame();
     snapshot("zooming.ppm", 60);
+    park();
     snapshot("zoom.ppm", 190);
+    move_to(x, y);
 
     // Hold still before releasing, then move with no button down.
     pointer.button(300, 0x110, ButtonState::Pressed);
@@ -171,7 +191,9 @@ fn virtual_pointer() {
     snapshot("glide.ppm", 390);
     pointer.axis_discrete(950, Axis::VerticalScroll, 10.0, 1);
     pointer.frame();
+    park();
     snapshot("out.ppm", 260);
+    move_to(x, y);
     pointer.axis_discrete(1250, Axis::VerticalScroll, -10.0, -1);
     pointer.frame();
     snapshot("again.ppm", 250);

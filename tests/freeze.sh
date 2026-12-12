@@ -64,6 +64,16 @@ check_ink() {
     [[ $red == 1 ]] || { echo "Missing stroke in $1 at $x,$y"; exit 1; }
 }
 
+# Sample the white arm, black outline and clear hotspot with cursor capture enabled.
+check_cursor() {
+    local x=$3 y=$4 arm=8 edge=1
+    if [[ $target == 1 ]]; then x=$((x*18/10)); y=$((y*18/10)); arm=14; edge=2; fi
+    local sample
+    sample=$(magick "$1.ppm" "$2" -format \
+        "%[fx:u.p{$((x+arm)),$((y-1))}.r > 0.8] %[fx:u.p{$((x+arm)),$((y+edge))}.r < 0.4] %[fx:u.p{$x,$y}==v.p{$x,$y}]\n" info: | sed -n '1p')
+    [[ $sample == '1 1 1' ]] || { echo "$1 ($x,$y) white/black/clear = $sample"; exit 1; }
+}
+
 for target in 1 2; do
     other=$((3 - target))
     if [[ $target == 1 ]]; then x=200; y=100; else x=960; y=96; fi
@@ -116,6 +126,10 @@ for target in 1 2; do
     cmp "before-$target.ppm" "reset-$target.ppm"
     cmp "before-$target.ppm" out.ppm
     cmp "unlit-$target.ppm" zoom.ppm
+    if [[ $target == 1 ]]; then px=200; else px=160; fi
+    check_cursor cursor "before-$target.ppm" "$px" "$y"
+    check_cursor cursor-spot "before-$target.ppm" "$px" "$y"
+    check_cursor cursor-arrow pen.ppm 220 150
     check_ink pen 120 160
     check_ink arrow 288 156
     check_ink rectangle 420 220
@@ -154,6 +168,6 @@ for target in 1 2; do
     for n in 1 2; do
         if cmp -s "before-$n.ppm" "after-$n.ppm"; then echo "Static test background on $n"; exit 1; fi
     done
-    echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, animated zoom, drag, glide, reset, spotlight, annotations, undo, Esc exit"
+    echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, crosshair, animated zoom, drag, glide, reset, spotlight, annotations, undo, Esc exit"
 done
 SESSION

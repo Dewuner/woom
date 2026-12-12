@@ -30,6 +30,7 @@ struct App {
     capture: capture::Capture,
     size: Option<(u32, u32)>,
     pointer: Option<wl_pointer::WlPointer>,
+    crosshair: Option<overlay::Crosshair>,
     cursor: (f64, f64),
     camera: view::Camera,
     spotlight: spotlight::Spotlight,
@@ -61,6 +62,7 @@ fn main() -> Result<()> {
     // Capture before mapping the layer so the snapshot cannot include itself.
     let shm: WlShm = globals.bind(&qh, 1..=1, ())?;
     let buffer = app.snapshot(&globals, &mut queue, &output, &shm)?;
+    app.crosshair = Some(overlay::Crosshair::new(&qh, &compositor, &shm)?);
     let surface = compositor.create_surface(&qh, ());
     let transform = app.capture.transform.context("missing frame transform")?;
     surface.set_buffer_transform(transform);
@@ -219,7 +221,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for App {
 impl Dispatch<wl_pointer::WlPointer, ()> for App {
     fn event(
         app: &mut Self,
-        _: &wl_pointer::WlPointer,
+        pointer: &wl_pointer::WlPointer,
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
@@ -233,10 +235,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
         };
         match event {
             Event::Enter {
+                serial,
                 surface_x,
                 surface_y,
                 ..
-            } => app.cursor = (surface_x / f64::from(width), surface_y / f64::from(height)),
+            } => {
+                app.cursor = (surface_x / f64::from(width), surface_y / f64::from(height));
+                if let Some(crosshair) = &app.crosshair {
+                    crosshair.show(pointer, serial);
+                }
+            }
             Event::Motion {
                 time,
                 surface_x,
