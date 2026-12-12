@@ -36,7 +36,9 @@ cargo build --release --locked
 
 可以先在浏览器播放一段视频，然后把鼠标放在视频所在屏幕上再启动 Woom。画面会停在启动那一刻，声音和底层应用继续运行。按 Esc 后能看到视频已经向前播放。
 
-覆盖层获得键盘焦点，失去焦点时也会退出。Woom 只在内存中保留这一帧，不生成截图文件，不常驻。若需限制第一次试运行的时长，可用 `timeout 5s ./target/release/woom`。
+覆盖层获得键盘焦点，失去焦点或合成器关闭图层时退出。如果副屏重连时合成器立即交还焦点，演示会继续。Woom 只在内存中保留这一帧，不生成截图文件，不常驻。若需限制第一次试运行的时长，可用 `timeout 5s ./target/release/woom`。
+
+用 OBS 演示时，选择 PipeWire 的整屏采集，选中 Woom 要冻结的显示器，并开启鼠标光标采集。先试录几秒，确认回放里能看到十字光标、聚光灯和标注。
 
 ## 可选快捷键
 
@@ -55,8 +57,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-构建 Release 后，运行 `bash tests/freeze.sh` 可做双屏集成测试。该测试需要 Sway、swaybg、grim、wtype、jq、ImageMagick 7 和 dbus-run-session，日常运行 Woom 无需这些软件。`cargo test` 默认跳过的虚拟鼠标测试由该脚本启动。
+构建 Release 后，运行 `bash tests/freeze.sh` 可做双屏集成测试。该测试需要 Sway、swaymsg、swaybg、grim、wtype、jq、ImageMagick 7 和 dbus-run-session，日常运行 Woom 无需这些软件。`cargo test` 默认跳过的虚拟鼠标测试由该脚本启动。
 
 脚本在隔离的无头 Wayland 会话中模拟两组 Hyprland 鼠标坐标，检查缩放锚点、拖动和滑行距离、聚光灯亮度及半径、静止时的帧请求和 Esc 退出。它还会绘制三种标注，检查缩放和平移后的笔迹位置，逐像素比对复位和每次撤销后的画面。
 
-支持范围、协议要求和验证记录见[架构说明](docs/architecture.md)。
+脚本还会报告从启动到获得键盘焦点的耗时，检查进程被强制结束后的桌面恢复、副屏重连、目标屏移除、重新启动和键盘断开。OBS 录制单独验证，结果和测试环境见[架构说明](docs/architecture.md)。

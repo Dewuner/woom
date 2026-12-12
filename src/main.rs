@@ -27,6 +27,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 struct App {
     outputs: Vec<(wl_output::WlOutput, output::Rect)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    focus_lost: bool,
     capture: capture::Capture,
     size: Option<(u32, u32)>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -100,7 +101,8 @@ fn main() -> Result<()> {
     while !app.quit {
         queue.blocking_dispatch(&mut app)?;
         ensure!(app.keyboard.is_some(), "keyboard disconnected");
-        if app.quit {
+        // A monitor change can return keyboard focus in the same event batch.
+        if app.quit || app.focus_lost {
             break;
         }
         let Some(size @ (width, height)) = app.size else {
@@ -352,7 +354,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                     _ => (),
                 }
             }
-            wl_keyboard::Event::Leave { .. } => app.quit = true,
+            wl_keyboard::Event::Leave { .. } => app.focus_lost = true,
+            wl_keyboard::Event::Enter { keys, .. } => {
+                app.focus_lost = false;
+                let (held, _) = keys.as_chunks::<4>();
+                app.arrow = held.contains(&KEY_A.to_ne_bytes());
+                app.rectangle = held.contains(&KEY_R.to_ne_bytes());
+            }
             _ => (),
         }
     }

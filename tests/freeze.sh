@@ -22,7 +22,7 @@ CONFIG
 printf '%s\n' '#!/bin/sh' 'test "$*" = cursorpos && echo "$CURSOR"' > hyprctl
 chmod +x hyprctl
 export PATH="$HOME:$PATH"
-timeout 45s sway -c "$HOME/sway.conf" &
+timeout 60s sway -c "$HOME/sway.conf" &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT
 export WAYLAND_DISPLAY=wayland-1
@@ -170,4 +170,71 @@ for target in 1 2; do
     done
     echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, crosshair, animated zoom, drag, glide, reset, spotlight, annotations, undo, Esc exit"
 done
+
+# Only the compositor in this private runtime directory may receive output commands.
+sockets=("$HOME"/sway-ipc.*.sock)
+[[ ${#sockets[@]} == 1 && -S ${sockets[0]} ]]
+export SWAYSOCK=${sockets[0]}
+start_woom() {
+    : >client.log
+    local start=${EPOCHREALTIME/./}
+    WAYLAND_DEBUG=client "$1" 2>client.log &
+    client=$!
+    for i in {1..200}; do
+        if grep -Eq 'wl_keyboard@.*\.enter,' client.log; then
+            echo "Launch to keyboard focus ($CURSOR): $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"
+            return
+        fi
+        sleep 0.005
+    done
+    tail client.log
+    exit 1
+}
+
+wait_for_exit() {
+    for i in {1..100}; do
+        if ! kill -0 "$client" 2>/dev/null; then return; fi
+        sleep 0.01
+    done
+    echo "Woom did not exit after $1"
+    exit 1
+}
+
+wtype -s 15000 -k Escape &
+keyboard=$!
+sleep 0.2
+export CURSOR='960, 96'
+snapshot desktop
+swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
+bg=$!
+sleep 0.3
+start_woom "$1"
+kill "$bg"
+sleep 0.2
+snapshot held
+cmp before-2.ppm held-2.ppm
+kill -KILL "$client"
+wait "$client" 2>/dev/null || [[ $? == 137 ]]
+sleep 0.2
+snapshot recovered
+cmp desktop-2.ppm recovered-2.ppm
+
+start_woom "$1"
+swaymsg -q output HEADLESS-1 disable
+sleep 0.2
+kill -0 "$client"
+swaymsg -q output HEADLESS-1 enable
+sleep 0.2
+kill -0 "$client"
+swaymsg -q output HEADLESS-2 disable
+wait_for_exit 'target output removal'
+wait "$client"
+swaymsg -q output HEADLESS-2 enable
+sleep 0.2
+start_woom "$1"
+kill "$keyboard"
+wait_for_exit 'keyboard loss'
+if wait "$client"; then echo 'Expected a keyboard disconnect error'; exit 1; fi
+grep -q 'keyboard disconnected' client.log
+echo "PASS: forced exit, secondary and target output changes, restart, keyboard loss"
 SESSION
