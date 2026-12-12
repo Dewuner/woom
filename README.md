@@ -2,14 +2,27 @@
 
 Woom 是为 Hyprland 做的 Rust 桌面演示工具。启动后会定格鼠标所在显示器的画面，你可以放大代码、拖动查看细节，用聚光灯、画笔、箭头和矩形标出讲解重点。另一块屏幕仍会刷新。
 
-## 运行
+## 安装与运行
 
-在 Hyprland 会话中打开终端。需要支持 Rust 2024 的工具链，且 `hyprctl` 在 PATH 中。
+在 Hyprland 会话中打开终端，确认 `hyprctl` 在 PATH 中。使用 x86_64 Linux 预编译包时，解压后进入目录，直接执行 `./woom`。
+
+要从源码安装到 Cargo 的 bin 目录，请使用支持 Rust 2024 的工具链，在源码目录执行以下命令。
+
+```sh
+cargo install --path . --locked
+woom
+```
+
+默认安装位置为 `~/.cargo/bin/woom`。如果终端找不到 `woom`，可以直接运行这个路径。更新时在新版本源码目录重新执行安装命令，卸载使用 `cargo uninstall woom`。
+
+如果只想从源码试运行，可以在项目目录执行以下命令。
 
 ```sh
 cargo build --release --locked
 ./target/release/woom
 ```
+
+## 操作
 
 | 操作 | 效果 |
 | --- | --- |
@@ -36,17 +49,19 @@ cargo build --release --locked
 
 可以先在浏览器播放一段视频，然后把鼠标放在视频所在屏幕上再启动 Woom。画面会停在启动那一刻，声音和底层应用继续运行。按 Esc 后能看到视频已经向前播放。
 
-覆盖层获得键盘焦点，失去焦点或合成器关闭图层时退出。如果副屏重连时合成器立即交还焦点，演示会继续。Woom 只在内存中保留这一帧，不生成截图文件，不常驻。若需限制第一次试运行的时长，可用 `timeout 5s ./target/release/woom`。
+覆盖层获得键盘焦点，失去焦点或合成器关闭图层时退出。如果副屏重连时合成器立即交还焦点，演示会继续。Woom 只在内存中保留这一帧，不生成截图文件，不常驻。若需限制第一次试运行的时长，可用 `timeout 5s woom`。
 
 用 OBS 演示时，选择 PipeWire 的整屏采集，选中 Woom 要冻结的显示器，并开启鼠标光标采集。先试录几秒，确认回放里能看到十字光标、聚光灯和标注。
 
 ## 可选快捷键
 
-如果使用 Hyprland Lua 配置，可以将下面的路径换成编译后的绝对路径。项目不会自行写入配置。
+如果使用 Hyprland Lua 配置，确认 `Super+Z` 空闲后，可将以下绑定加入个人快捷键配置。若自定义了 Cargo 安装目录，请相应调整路径。
 
 ```lua
-hl.bind("SUPER + Z", hl.dsp.exec_cmd("/absolute/path/to/woom/target/release/woom"))
+hl.bind("SUPER + Z", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.cargo/bin/woom"))
 ```
+
+将鼠标移到要演示的屏幕上按 `Super+Z`，出现十字光标后即可缩放或标注。按 `Esc` 返回桌面。卸载前请移除这条绑定。
 
 ## 测试
 

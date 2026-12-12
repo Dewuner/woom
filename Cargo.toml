@@ -2,6 +2,7 @@
 name = "woom"
 version = "0.1.0"
 edition = "2024"
+description = "Freeze, zoom and annotate a single screen on Hyprland"
 
 [dependencies]
 anyhow = "1"
