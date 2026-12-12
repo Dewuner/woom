@@ -22,7 +22,7 @@ CONFIG
 printf '%s\n' '#!/bin/sh' 'test "$*" = cursorpos && echo "$CURSOR"' > hyprctl
 chmod +x hyprctl
 export PATH="$HOME:$PATH"
-timeout 30s sway -c "$HOME/sway.conf" &
+timeout 45s sway -c "$HOME/sway.conf" &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT
 export WAYLAND_DISPLAY=wayland-1
@@ -56,6 +56,14 @@ check_light() {
     (( level >= $5 && level <= $6 ))
 }
 
+check_ink() {
+    local x=$2 y=$3
+    if [[ $target == 1 ]]; then x=$((x*18/10)); y=$((y*18/10)); fi
+    local red
+    red=$(magick "$1.ppm" -format "%[fx:p{$x,$y}.r-p{$x,$y}.g > 0.4]" info:)
+    [[ $red == 1 ]] || { echo "Missing stroke in $1 at $x,$y"; exit 1; }
+}
+
 for target in 1 2; do
     other=$((3 - target))
     if [[ $target == 1 ]]; then x=200; y=100; else x=960; y=96; fi
@@ -65,12 +73,15 @@ for target in 1 2; do
     sleep 0.3
     snapshot before
     # Create a keyboard before Woom checks the seat's capabilities.
-    # wtype assigns keycodes in first-use order. Reserve Esc=1, 0=11, F=33.
-    wtype -d 1 -k Escape 1234567890abcdeghijklmnopqrstuv -s 3200 -k 0 -s 500 -k f \
-        -M ctrl -s 1050 -m ctrl -s 1150 -k f -s 900 -k Escape -s 200 &
+    # wtype assigns keycodes in first-use order. Reserve Esc=1, 0=11, R=19, A=30, F=33, Z=44.
+    wtype -d 1 -k Escape 1234567890bcdeghirjklmnopqstauvfwxy \
+        -k F1 -k F2 -k F3 -k F4 -k F5 -k F6 -k F7 -k z -s 3200 -k 0 -s 500 -k f \
+        -M ctrl -s 1050 -m ctrl -s 1150 -k f -s 1050 -k 0 \
+        -s 900 -P a -s 650 -p a -P r -s 1450 -p r -k 0 -s 500 \
+        -M ctrl -k z -s 400 -k z -s 400 -k z -m ctrl -s 850 -k Escape -s 200 &
     keyboard=$!
     sleep 0.3
-    WAYLAND_DEBUG=client timeout 8s "$1" 2>client.log &
+    WAYLAND_DEBUG=client timeout 15s "$1" 2>client.log &
     client=$!
     sleep 0.5
     kill "$bg"
@@ -96,6 +107,7 @@ for target in 1 2; do
     LIGHT=1 TARGET=$target "$2" --ignored
     sleep 0.78
     snapshot unlit
+    INK=1 TARGET=$target "$2" --ignored || { grep -E 'wl_keyboard@.*key,|Error' client.log; exit 1; }
     wait "$client" || { cat client.log; exit 1; }
     grep -Eq 'wl_keyboard@.*\.key, .* 1, 1\)' client.log
     wait "$keyboard"
@@ -104,6 +116,15 @@ for target in 1 2; do
     cmp "before-$target.ppm" "reset-$target.ppm"
     cmp "before-$target.ppm" out.ppm
     cmp "unlit-$target.ppm" zoom.ppm
+    check_ink pen 120 160
+    check_ink arrow 288 156
+    check_ink rectangle 420 220
+    check_ink ink-zoom 60 145
+    check_ink ink-pan 80 155
+    cmp rectangle.ppm ink-reset.ppm
+    cmp arrow.ppm undo1.ppm
+    cmp pen.ppm undo2.ppm
+    cmp "before-$target.ppm" undo3.ppm
     if [[ $target == 1 ]]; then
         cx=360; cy=180; edge=684; expanded=749
     else
@@ -133,6 +154,6 @@ for target in 1 2; do
     for n in 1 2; do
         if cmp -s "before-$n.ppm" "after-$n.ppm"; then echo "Static test background on $n"; exit 1; fi
     done
-    echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, animated zoom, drag, glide, reset, spotlight, Esc exit"
+    echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, animated zoom, drag, glide, reset, spotlight, annotations, undo, Esc exit"
 done
 SESSION

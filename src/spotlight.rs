@@ -1,23 +1,9 @@
-use std::{io::Write, time::Instant};
+use std::time::Instant;
 
 use anyhow::Result;
-use wayland_client::{
-    QueueHandle, delegate_noop,
-    protocol::{
-        wl_buffer::WlBuffer,
-        wl_compositor::WlCompositor,
-        wl_region::WlRegion,
-        wl_shm::{Format, WlShm},
-        wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface,
-        wl_surface::WlSurface,
-    },
-};
-use wayland_protocols::wp::viewporter::client::{
-    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
-};
+use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 
-use crate::{App, capture::shm_buffer};
+use crate::{App, overlay::Overlay};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mask {
@@ -123,34 +109,8 @@ impl Mask {
     }
 }
 
-pub struct Overlay {
-    surface: WlSurface,
-    viewport: WpViewport,
-    buffer: Option<WlBuffer>,
-}
-
 impl Overlay {
-    pub fn new(
-        qh: &QueueHandle<App>,
-        compositor: &WlCompositor,
-        subcompositor: &WlSubcompositor,
-        viewporter: &WpViewporter,
-        parent: &WlSurface,
-    ) -> Self {
-        let surface = compositor.create_surface(qh, ());
-        subcompositor.get_subsurface(&surface, parent, qh, ());
-        let empty = compositor.create_region(qh, ());
-        surface.set_input_region(Some(&empty));
-        empty.destroy();
-        let viewport = viewporter.get_viewport(&surface, qh, ());
-        Self {
-            surface,
-            viewport,
-            buffer: None,
-        }
-    }
-
-    pub fn update(
+    pub fn update_spotlight(
         &mut self,
         qh: &QueueHandle<App>,
         shm: &WlShm,
@@ -162,40 +122,26 @@ impl Overlay {
         // The mask spans twice the screen at quarter resolution. Movement only crops it.
         let w = width.div_ceil(4);
         let h = height.div_ceil(4);
+        let Some(mask) = mask else {
+            self.hide();
+            return Ok(());
+        };
         if rebuild {
-            let next = if let Some(mask) = mask {
-                let (buffer, mut file) = shm_buffer(shm, qh, (2 * w, 2 * h), Format::Argb8888)?;
-                file.write_all(&mask.pixels(width, height, w, h))?;
-                self.viewport
-                    .set_destination(width.try_into()?, height.try_into()?);
-                Some(buffer)
-            } else {
-                None
-            };
-            self.surface.attach(next.as_ref(), 0, 0);
-            if let Some(old) = self.buffer.take() {
-                old.destroy();
-            }
-            self.buffer = next;
+            self.upload(qh, shm, (2 * w, 2 * h), &mask.pixels(width, height, w, h))?;
+            self.viewport
+                .set_destination(width.try_into()?, height.try_into()?);
         }
-        if mask.is_some() {
-            let (w, h) = (f64::from(w), f64::from(h));
-            self.viewport.set_source(
-                (1.0 - cursor.0.clamp(0.0, 1.0)) * w,
-                (1.0 - cursor.1.clamp(0.0, 1.0)) * h,
-                w,
-                h,
-            );
-        }
-        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        self.surface.commit();
+        let (w, h) = (f64::from(w), f64::from(h));
+        self.viewport.set_source(
+            (1.0 - cursor.0.clamp(0.0, 1.0)) * w,
+            (1.0 - cursor.1.clamp(0.0, 1.0)) * h,
+            w,
+            h,
+        );
+        self.commit();
         Ok(())
     }
 }
-
-delegate_noop!(App: ignore WlSubcompositor);
-delegate_noop!(App: ignore WlSubsurface);
-delegate_noop!(App: ignore WlRegion);
 
 #[cfg(test)]
 mod tests {

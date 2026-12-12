@@ -35,6 +35,17 @@ impl View {
         self.translate(-dx * self.span, -dy * self.span);
     }
 
+    pub fn image_point(self, (x, y): (f64, f64)) -> (f64, f64) {
+        (self.left + self.span * x, self.top + self.span * y)
+    }
+
+    pub fn screen_point(self, (x, y): (f64, f64), (w, h): (u32, u32)) -> (f32, f32) {
+        (
+            ((x - self.left) / self.span * f64::from(w)) as f32,
+            ((y - self.top) / self.span * f64::from(h)) as f32,
+        )
+    }
+
     pub fn source(self, (width, height): (u32, u32)) -> (f64, f64, f64, f64) {
         let (w, h) = (f64::from(width), f64::from(height));
         (self.left * w, self.top * h, self.span * w, self.span * h)
@@ -102,6 +113,10 @@ impl Camera {
                 to,
             }
         };
+    }
+
+    pub fn stop(&mut self) {
+        self.motion = Motion::Idle;
     }
 
     pub fn press(&mut self, time: u32) {
@@ -201,6 +216,18 @@ impl Camera {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn annotation_drawn_while_zoomed_tracks_pan_and_reset() {
+        let size = (1600, 1000);
+        let mut view = View::default();
+        view.zoom_to((0.5, 0.5), 0.5);
+        let mark = view.image_point((0.25, 0.75));
+        assert_eq!(view.screen_point(mark, size), (400.0, 750.0));
+        view.drag(0.25, -0.25);
+        assert_eq!(view.screen_point(mark, size), (800.0, 500.0));
+        assert_eq!(View::default().screen_point(mark, size), (600.0, 625.0));
+    }
 
     #[test]
     fn off_center_anchor_survives_zoom_and_pan_on_fractional_output() {

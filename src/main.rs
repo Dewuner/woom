@@ -1,10 +1,13 @@
+mod annotations;
 mod capture;
 mod output;
+mod overlay;
 mod spotlight;
 mod view;
 
 use std::time::Instant;
 
+use annotations::{Annotations, Tool};
 use anyhow::{Context, Result, ensure};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
@@ -31,6 +34,9 @@ struct App {
     camera: view::Camera,
     spotlight: spotlight::Spotlight,
     ctrl: bool,
+    arrow: bool,
+    rectangle: bool,
+    annotations: Annotations,
     frame_pending: bool,
     quit: bool,
 }
@@ -82,8 +88,10 @@ fn main() -> Result<()> {
     let subcompositor: WlSubcompositor = globals
         .bind(&qh, 1..=1, ())
         .context("subsurfaces unavailable")?;
-    let mut overlay =
-        spotlight::Overlay::new(&qh, &compositor, &subcompositor, &viewporter, &surface);
+    let new_layer =
+        || overlay::Overlay::new(&qh, &compositor, &subcompositor, &viewporter, &surface);
+    let mut ink = new_layer();
+    let mut light = new_layer();
     let mut drawn = (None, app.camera.view);
     let mut last_mask = None;
     let mut last_cursor = app.cursor;
@@ -102,25 +110,29 @@ fn main() -> Result<()> {
         let rebuild = last_mask != mask || (resized && mask.is_some());
         let moved = mask.is_some() && last_cursor != app.cursor;
         let animate = app.camera.animating() || app.spotlight.animating();
-        if app.frame_pending
-            || (!animate && !rebuild && !moved && drawn == (app.size, app.camera.view))
-        {
+        let view_changed = drawn != (app.size, app.camera.view);
+        let redraw_ink = app.annotations.needs_redraw(view_changed);
+        if app.frame_pending || !(animate || rebuild || moved || view_changed || redraw_ink) {
             continue;
         }
         if resized {
             viewport.set_destination(width.try_into()?, height.try_into()?);
             surface.attach(Some(&buffer), 0, 0);
         }
-        if animate || moved {
+        if animate || moved || redraw_ink {
             surface.frame(&qh, ());
             app.frame_pending = true;
         }
+        if redraw_ink {
+            app.annotations
+                .draw(&mut ink, &qh, &shm, app.camera.view, size, pixels)?;
+        }
         if rebuild || moved {
-            overlay.update(&qh, &shm, size, mask, app.cursor, rebuild)?;
+            light.update_spotlight(&qh, &shm, size, mask, app.cursor, rebuild)?;
             last_mask = mask;
             last_cursor = app.cursor;
         }
-        if drawn != (app.size, app.camera.view) {
+        if view_changed {
             let (x, y, w, h) = app.camera.view.source(pixels);
             viewport.set_source(x, y, w, h);
             surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
@@ -196,6 +208,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for App {
                     pointer.release();
                 }
                 app.camera.cancel_drag();
+                app.annotations.cancel();
             } else if app.pointer.is_none() {
                 app.pointer = Some(seat.get_pointer(qh, ()));
             }
@@ -214,6 +227,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
     ) {
         use wl_pointer::{Axis, ButtonState, Event};
         const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
         let Some((width, height)) = app.size else {
             return;
         };
@@ -232,15 +246,40 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 let y = surface_y / f64::from(height);
                 app.camera.drag(x - app.cursor.0, y - app.cursor.1, time);
                 app.cursor = (x, y);
+                app.annotations
+                    .extend(app.camera.view.image_point(app.cursor));
             }
-            Event::Leave { .. } => app.camera.cancel_drag(),
+            Event::Leave { .. } => {
+                app.camera.cancel_drag();
+                app.annotations.cancel();
+            }
+            Event::Button {
+                button: BTN_RIGHT,
+                state: WEnum::Value(state),
+                ..
+            } => match state {
+                ButtonState::Pressed => {
+                    app.camera.stop();
+                    let tool = if app.arrow {
+                        Tool::Arrow
+                    } else if app.rectangle {
+                        Tool::Rectangle
+                    } else {
+                        Tool::Pen
+                    };
+                    app.annotations
+                        .begin(tool, app.camera.view.image_point(app.cursor));
+                }
+                ButtonState::Released => app.annotations.finish(),
+                _ => (),
+            },
             Event::Button {
                 button: BTN_LEFT,
                 state: WEnum::Value(state),
                 time,
                 ..
             } => match state {
-                ButtonState::Pressed => app.camera.press(time),
+                ButtonState::Pressed if !app.annotations.drawing() => app.camera.press(time),
                 ButtonState::Released => app.camera.release(time, Instant::now()),
                 _ => (),
             },
@@ -251,7 +290,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
             } => {
                 if app.ctrl && app.spotlight.enabled() {
                     app.spotlight.resize(value, (width, height), Instant::now());
-                } else {
+                } else if !app.annotations.drawing() {
                     app.camera.scroll(app.cursor, value, Instant::now());
                 }
             }
@@ -271,7 +310,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
     ) {
         const KEY_ESC: u32 = 1;
         const KEY_0: u32 = 11;
+        const KEY_R: u32 = 19;
+        const KEY_A: u32 = 30;
         const KEY_F: u32 = 33;
+        const KEY_Z: u32 = 44;
         // shortcut: standard XKB Control bit, resolve by name for custom modifier maps.
         const CONTROL: u32 = 1 << 2;
         match event {
@@ -284,23 +326,25 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 app.ctrl = (mods_depressed | mods_latched | mods_locked) & CONTROL != 0;
             }
             wl_keyboard::Event::Key {
-                key: KEY_F,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-                ..
-            } => app.spotlight.toggle(Instant::now()),
-            wl_keyboard::Event::Key {
-                key: KEY_0,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+                key,
+                state: WEnum::Value(state),
                 ..
             } => {
-                app.camera = view::Camera::default();
+                let pressed = state == wl_keyboard::KeyState::Pressed;
+                match key {
+                    KEY_A => app.arrow = pressed,
+                    KEY_R => app.rectangle = pressed,
+                    KEY_Z if pressed && app.ctrl => app.annotations.undo(),
+                    KEY_F if pressed => app.spotlight.toggle(Instant::now()),
+                    KEY_0 if pressed => {
+                        app.annotations.cancel();
+                        app.camera = view::Camera::default();
+                    }
+                    KEY_ESC if pressed => app.quit = true,
+                    _ => (),
+                }
             }
-            wl_keyboard::Event::Key {
-                key: KEY_ESC,
-                state: WEnum::Value(wl_keyboard::KeyState::Pressed),
-                ..
-            }
-            | wl_keyboard::Event::Leave { .. } => app.quit = true,
+            wl_keyboard::Event::Leave { .. } => app.quit = true,
             _ => (),
         }
     }

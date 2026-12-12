@@ -69,6 +69,66 @@ fn virtual_pointer() {
     conn.roundtrip().unwrap();
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
+    if env::var_os("INK").is_some() {
+        let wait_key = |key: u32, count: usize| {
+            let suffix = format!(", {key}, 1)");
+            for _ in 0..200 {
+                let log = std::fs::read_to_string("client.log").unwrap();
+                if log
+                    .lines()
+                    .filter(|s| {
+                        s.contains("wl_keyboard@") && s.contains(".key,") && s.ends_with(&suffix)
+                    })
+                    .count()
+                    >= count
+                {
+                    return;
+                }
+                sleep(Duration::from_millis(10));
+            }
+            panic!("missing key {key} press {count}");
+        };
+        let draw = |points: &[(u32, u32)]| {
+            let offset = if target == "1" { 0 } else { 800 };
+            for (i, &(px, py)) in points.iter().enumerate() {
+                pointer.motion_absolute(100, offset + px, py, 1440, 500);
+                pointer.frame();
+                if i == 0 {
+                    pointer.button(100, 0x111, ButtonState::Pressed);
+                    pointer.frame();
+                }
+            }
+            pointer.button(150, 0x111, ButtonState::Released);
+            pointer.frame();
+        };
+        wait_key(11, 2);
+        draw(&[(80, 200), (120, 160), (160, 200)]);
+        snapshot("pen.ppm", 110);
+        wait_key(30, 1);
+        draw(&[(220, 150), (300, 150)]);
+        snapshot("arrow.ppm", 110);
+        wait_key(19, 1);
+        draw(&[(480, 300), (360, 220)]);
+        snapshot("rectangle.ppm", 110);
+        pointer.axis_discrete(200, Axis::VerticalScroll, -10.0, -1);
+        pointer.frame();
+        snapshot("ink-zoom.ppm", 260);
+        pointer.button(500, 0x110, ButtonState::Pressed);
+        pointer.motion(525, 20.0, 10.0);
+        pointer.button(650, 0x110, ButtonState::Released);
+        pointer.frame();
+        snapshot("ink-pan.ppm", 120);
+        wait_key(11, 3);
+        snapshot("ink-reset.ppm", 110);
+        for (index, path) in ["undo1.ppm", "undo2.ppm", "undo3.ppm"]
+            .into_iter()
+            .enumerate()
+        {
+            wait_key(44, index + 1);
+            snapshot(path, 110);
+        }
+        return;
+    }
     if env::var_os("LIGHT").is_some() {
         snapshot("spot.ppm", 160);
         pointer.axis_discrete(2, Axis::VerticalScroll, -10.0, -1);
