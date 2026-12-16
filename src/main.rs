@@ -1,7 +1,9 @@
 mod annotations;
 mod capture;
+mod export;
 mod output;
 mod overlay;
+mod selection;
 mod spotlight;
 mod view;
 
@@ -9,6 +11,7 @@ use std::time::Instant;
 
 use annotations::{Annotations, Tool};
 use anyhow::{Context, Result, ensure};
+use selection::Selection;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -36,18 +39,35 @@ struct App {
     camera: view::Camera,
     spotlight: spotlight::Spotlight,
     ctrl: bool,
+    shift: bool,
     arrow: bool,
     rectangle: bool,
+    circle: bool,
+    selection: Selection,
+    copy: Option<CopyAction>,
     annotations: Annotations,
     frame_pending: bool,
     quit: bool,
 }
 
+enum CopyAction {
+    Stay,
+    Exit,
+}
+
 fn main() -> Result<()> {
+    let mut app = App::default();
+    let mut args = std::env::args_os().skip(1);
+    if let Some(arg) = args.next() {
+        ensure!(
+            arg == "--region" && args.next().is_none(),
+            "usage: woom [--region]"
+        );
+        app.selection = Selection::Waiting;
+    }
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
-    let mut app = App::default();
 
     let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=4, ())?;
     let shell: ZwlrLayerShellV1 = globals
@@ -62,7 +82,7 @@ fn main() -> Result<()> {
 
     // Capture before mapping the layer so the snapshot cannot include itself.
     let shm: WlShm = globals.bind(&qh, 1..=1, ())?;
-    let buffer = app.snapshot(&globals, &mut queue, &output, &shm)?;
+    let (buffer, original) = app.snapshot(&globals, &mut queue, &output, &shm)?;
     app.crosshair = Some(overlay::Crosshair::new(&qh, &compositor, &shm)?);
     let surface = compositor.create_surface(&qh, ());
     let transform = app.capture.transform.context("missing frame transform")?;
@@ -95,6 +115,8 @@ fn main() -> Result<()> {
         || overlay::Overlay::new(&qh, &compositor, &subcompositor, &viewporter, &surface);
     let mut ink = new_layer();
     let mut light = new_layer();
+    let mut shade = new_layer();
+    let mut last_selection = Selection::Full;
     let mut drawn = (None, app.camera.view);
     let mut last_mask = None;
     let mut last_cursor = app.cursor;
@@ -109,21 +131,33 @@ fn main() -> Result<()> {
             continue;
         };
         ensure!(width > 0 && height > 0, "invalid layer dimensions");
+        if let Some(action) = app.copy.take() {
+            match app.copy_image(&original, size, pixels) {
+                Ok(()) if matches!(action, CopyAction::Exit) => break,
+                Ok(()) => (),
+                Err(e) => export::report_error(&e),
+            }
+        }
         let mask = app.spotlight.mask(size);
+        let center = app.spotlight.center(app.cursor);
         let resized = drawn.0 != app.size;
         let rebuild = last_mask != mask || (resized && mask.is_some());
-        let moved = mask.is_some() && last_cursor != app.cursor;
+        let moved = mask.is_some() && last_cursor != center;
+        let selection_changed =
+            last_selection != app.selection || (resized && app.selection != Selection::Full);
         let animate = app.camera.animating() || app.spotlight.animating();
         let view_changed = drawn != (app.size, app.camera.view);
         let redraw_ink = app.annotations.needs_redraw(view_changed);
-        if app.frame_pending || !(animate || rebuild || moved || view_changed || redraw_ink) {
+        if app.frame_pending
+            || !(animate || rebuild || moved || view_changed || redraw_ink || selection_changed)
+        {
             continue;
         }
         if resized {
             viewport.set_destination(width.try_into()?, height.try_into()?);
             surface.attach(Some(&buffer), 0, 0);
         }
-        if animate || moved || redraw_ink {
+        if animate || moved || redraw_ink || selection_changed {
             surface.frame(&qh, ());
             app.frame_pending = true;
         }
@@ -132,9 +166,13 @@ fn main() -> Result<()> {
                 .draw(&mut ink, &qh, &shm, app.camera.view, size, pixels)?;
         }
         if rebuild || moved {
-            light.update_spotlight(&qh, &shm, size, mask, app.cursor, rebuild)?;
+            light.update_spotlight(&qh, &shm, size, mask, center, rebuild)?;
             last_mask = mask;
-            last_cursor = app.cursor;
+            last_cursor = center;
+        }
+        if selection_changed {
+            app.selection.draw(&mut shade, &qh, &shm, size)?;
+            last_selection = app.selection;
         }
         if view_changed {
             let (x, y, w, h) = app.camera.view.source(pixels);
@@ -213,6 +251,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for App {
                 }
                 app.camera.cancel_drag();
                 app.annotations.cancel();
+                app.selection.cancel_drag();
             } else if app.pointer.is_none() {
                 app.pointer = Some(seat.get_pointer(qh, ()));
             }
@@ -256,13 +295,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 let y = surface_y / f64::from(height);
                 app.camera.drag(x - app.cursor.0, y - app.cursor.1, time);
                 app.cursor = (x, y);
+                if let Selection::Drag(_, end) = &mut app.selection {
+                    *end = app.cursor;
+                }
                 app.annotations
                     .extend(app.camera.view.image_point(app.cursor));
             }
             Event::Leave { .. } => {
                 app.camera.cancel_drag();
                 app.annotations.cancel();
+                app.selection.cancel_drag();
             }
+            Event::Button {
+                button: BTN_LEFT,
+                state: WEnum::Value(state),
+                ..
+            } if app.selection.selecting() => match state {
+                ButtonState::Pressed => app.selection = Selection::Drag(app.cursor, app.cursor),
+                ButtonState::Released => app.selection.finish((width, height)),
+                _ => (),
+            },
+            Event::Button { .. } | Event::Axis { .. } if app.selection.selecting() => {}
             Event::Button {
                 button: BTN_RIGHT,
                 state: WEnum::Value(state),
@@ -274,6 +327,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                         Tool::Arrow
                     } else if app.rectangle {
                         Tool::Rectangle
+                    } else if app.circle {
+                        if app.shift {
+                            Tool::Circle
+                        } else {
+                            Tool::Ellipse
+                        }
                     } else {
                         Tool::Pen
                     };
@@ -321,9 +380,15 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         const KEY_ESC: u32 = 1;
         const KEY_0: u32 = 11;
         const KEY_R: u32 = 19;
+        const KEY_Y: u32 = 21;
+        const KEY_U: u32 = 22;
+        const KEY_ENTER: u32 = 28;
         const KEY_A: u32 = 30;
+        const KEY_S: u32 = 31;
         const KEY_F: u32 = 33;
         const KEY_Z: u32 = 44;
+        const KEY_C: u32 = 46;
+        const KEY_SPACE: u32 = 57;
         // shortcut: standard XKB Control bit, resolve by name for custom modifier maps.
         const CONTROL: u32 = 1 << 2;
         match event {
@@ -333,7 +398,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 mods_locked,
                 ..
             } => {
-                app.ctrl = (mods_depressed | mods_latched | mods_locked) & CONTROL != 0;
+                let modifiers = mods_depressed | mods_latched | mods_locked;
+                app.ctrl = modifiers & CONTROL != 0;
+                app.shift = modifiers & 1 != 0;
             }
             wl_keyboard::Event::Key {
                 key,
@@ -343,9 +410,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 let pressed = state == wl_keyboard::KeyState::Pressed;
                 match key {
                     KEY_A => app.arrow = pressed,
+                    KEY_C => app.circle = pressed,
+                    KEY_R if pressed && app.ctrl => app.annotations.redo(),
                     KEY_R => app.rectangle = pressed,
+                    KEY_U if pressed && !app.ctrl => app.annotations.undo(),
                     KEY_Z if pressed && app.ctrl => app.annotations.undo(),
                     KEY_F if pressed => app.spotlight.toggle(Instant::now()),
+                    KEY_SPACE if pressed => app.spotlight.toggle_lock(app.cursor),
+                    KEY_S if pressed && !app.ctrl => {
+                        app.camera.stop();
+                        app.annotations.cancel();
+                        app.copy = None;
+                        app.selection = Selection::Waiting;
+                    }
+                    KEY_Y | KEY_ENTER if pressed && !app.ctrl && !app.selection.selecting() => {
+                        app.copy = Some(if key == KEY_Y {
+                            CopyAction::Stay
+                        } else {
+                            CopyAction::Exit
+                        });
+                    }
                     KEY_0 if pressed => {
                         app.annotations.cancel();
                         app.camera = view::Camera::default();
@@ -360,6 +444,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 let (held, _) = keys.as_chunks::<4>();
                 app.arrow = held.contains(&KEY_A.to_ne_bytes());
                 app.rectangle = held.contains(&KEY_R.to_ne_bytes());
+                app.circle = held.contains(&KEY_C.to_ne_bytes());
             }
             _ => (),
         }

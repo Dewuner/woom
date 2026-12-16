@@ -79,7 +79,7 @@ fn virtual_pointer() {
     conn.roundtrip().unwrap();
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
-    if env::var_os("INK").is_some() {
+    if env::var_os("INK").is_some() || env::var_os("REGION").is_some() {
         let wait_key = |key: u32, count: usize| {
             let suffix = format!(", {key}, 1)");
             for _ in 0..200 {
@@ -99,18 +99,41 @@ fn virtual_pointer() {
             panic!("missing key {key} press {count}");
         };
         let offset = if target == "1" { 0 } else { 800 };
-        let draw = |points: &[(u32, u32)]| {
+        let drag = |button, points: &[(u32, u32)]| {
             for (i, &(px, py)) in points.iter().enumerate() {
                 move_to(offset + px, py);
                 if i == 0 {
-                    pointer.button(100, 0x111, ButtonState::Pressed);
+                    pointer.button(100, button, ButtonState::Pressed);
                     pointer.frame();
                 }
             }
-            pointer.button(150, 0x111, ButtonState::Released);
+            pointer.button(150, button, ButtonState::Released);
             pointer.frame();
             park();
         };
+        let draw = |points: &[(u32, u32)]| drag(0x111, points);
+        if env::var_os("REGION").is_some() {
+            wait_key(31, 1);
+            drag(0x110, &[(480, 320), (80, 60)]);
+            snapshot("selected.ppm", 120);
+            wait_key(46, 1);
+            draw(&[(120, 100), (260, 180)]);
+            snapshot("ellipse.ppm", 100);
+            wait_key(22, 1);
+            snapshot("undone.ppm", 100);
+            wait_key(19, 1);
+            snapshot("redone.ppm", 100);
+            move_to(offset + 190, 140);
+            conn.roundtrip().unwrap();
+            wait_key(57, 1);
+            move_to(offset + 450, 280);
+            snapshot("locked.ppm", 100);
+            wait_key(21, 1);
+            wait_key(46, 2);
+            draw(&[(280, 140), (350, 170)]);
+            snapshot("circle.ppm", 110);
+            return;
+        }
         wait_key(11, 2);
         draw(&[(80, 200), (120, 160), (160, 200)]);
         snapshot("pen.ppm", 110);

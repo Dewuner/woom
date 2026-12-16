@@ -7,7 +7,7 @@ description = "Freeze, zoom and annotate a single screen on Hyprland"
 [dependencies]
 anyhow = "1"
 rustix = { version = "1", features = ["fs"] }
-tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+tiny-skia = "0.11.4"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

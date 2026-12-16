@@ -29,7 +29,7 @@ use crate::App;
 #[derive(Default)]
 pub struct Capture {
     pub size: (u32, u32),
-    format: Option<Format>,
+    pub format: Option<Format>,
     negotiated: bool,
     ready: bool,
     error: Option<String>,
@@ -69,7 +69,7 @@ impl App {
         queue: &mut EventQueue<Self>,
         output: &WlOutput,
         shm: &WlShm,
-    ) -> Result<WlBuffer> {
+    ) -> Result<(WlBuffer, File)> {
         let qh = queue.handle();
         let sources: ExtOutputImageCaptureSourceManagerV1 = globals
             .bind(&qh, 1..=1, ())
@@ -88,7 +88,7 @@ impl App {
             .format
             .context("no supported 32-bit wl_shm capture format")?;
         let (width, height) = self.capture.size;
-        let (buffer, _) = shm_buffer(shm, &qh, self.capture.size, format)?;
+        let (buffer, file) = shm_buffer(shm, &qh, self.capture.size, format)?;
 
         let frame = session.create_frame(&qh, ());
         frame.attach_buffer(&buffer);
@@ -99,7 +99,7 @@ impl App {
         }
         frame.destroy();
         session.destroy();
-        Ok(buffer)
+        Ok((buffer, file))
     }
 
     fn dispatch_capture(&mut self, queue: &mut EventQueue<Self>) -> Result<()> {

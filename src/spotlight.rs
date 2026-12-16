@@ -25,13 +25,27 @@ pub struct Spotlight {
     current: Mask,
     target: Mask,
     transition: Option<(Instant, Mask)>,
+    locked: Option<(f64, f64)>,
 }
 
 impl Spotlight {
     pub fn toggle(&mut self, now: Instant) {
         self.advance(now);
         self.target.opacity = if self.enabled() { 0.0 } else { 0.75 };
+        if self.enabled() {
+            self.locked = None;
+        }
         self.transition = Some((now, self.current));
+    }
+
+    pub fn toggle_lock(&mut self, cursor: (f64, f64)) {
+        if self.enabled() {
+            self.locked = self.locked.is_none().then_some(cursor);
+        }
+    }
+
+    pub fn center(&self, cursor: (f64, f64)) -> (f64, f64) {
+        self.locked.unwrap_or(cursor)
     }
 
     pub fn enabled(&self) -> bool {
@@ -103,7 +117,7 @@ impl Mask {
         pixels
     }
 
-    fn alpha(self, distance: f64) -> u8 {
+    pub fn alpha(self, distance: f64) -> u8 {
         let t = ((distance - self.radius + 20.0) / 40.0).clamp(0.0, 1.0);
         (255.0 * self.opacity * t * t * (3.0 - 2.0 * t)).round() as u8
     }

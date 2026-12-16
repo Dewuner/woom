@@ -22,7 +22,7 @@ CONFIG
 printf '%s\n' '#!/bin/sh' 'test "$*" = cursorpos && echo "$CURSOR"' > hyprctl
 chmod +x hyprctl
 export PATH="$HOME:$PATH"
-timeout 60s sway -c "$HOME/sway.conf" &
+timeout 80s sway -c "$HOME/sway.conf" &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT
 export WAYLAND_DISPLAY=wayland-1
@@ -169,6 +169,103 @@ for target in 1 2; do
         if cmp -s "before-$n.ppm" "after-$n.ppm"; then echo "Static test background on $n"; exit 1; fi
     done
     echo "PASS: frozen HEADLESS-$target, live HEADLESS-$other, crosshair, animated zoom, drag, glide, reset, spotlight, annotations, undo, Esc exit"
+done
+
+# Use the real Wayland clipboard. Simulate clicking the first notification after the second copy.
+cat > notify-send <<'NOTIFY'
+#!/bin/sh
+case "$*" in
+    *critical*) echo "$*" >> errors; exit 0 ;;
+esac
+if [ ! -e first.png ]; then
+    wl-paste --type image/png > first.png || exit 1
+    while [ ! -e dismissed ]; do sleep 0.03; done
+    echo edit
+else
+    touch dismissed
+fi
+NOTIFY
+printf '%s\n' '#!/bin/sh' 'test "$*" = "-f -" && cat > swappy.png' > swappy
+chmod +x notify-send swappy
+# Reserve physical R=19, Y=21, U=22, Enter=28, S=31, F=33, C=46, Space=57.
+keys=(-d 1 -k Escape 1234567890bdeghijrkyulmnop -k Return qastf)
+for i in {1..12}; do keys+=(-k "F$i"); done
+keys+=(-k c)
+for i in {13..22}; do keys+=(-k "F$i"); done
+keys+=(-k space)
+# An unfinished selection and a failed copy must both leave Esc available.
+printf 'keep' | wl-copy --type text/plain
+mkdir fail
+printf '%s\n' '#!/bin/sh' 'exit 1' > fail/wl-copy
+chmod +x fail/wl-copy
+for mode in waiting failure; do
+    wtype "${keys[@]}" -s 850 -k Return -s 200 -k y -s 200 -k Escape -s 250 &
+    keyboard=$!
+    sleep 0.35
+    if [[ $mode == waiting ]]; then
+        WAYLAND_DEBUG=client timeout 4s "$1" --region 2>client.log
+        [[ ! -e errors ]]
+    else
+        PATH="$HOME/fail:$PATH" WAYLAND_DEBUG=client timeout 4s "$1" 2>client.log
+        grep -q 'wl-copy failed' client.log
+        grep -q critical errors
+    fi
+    wait "$keyboard"
+    grep -Eq 'wl_keyboard@.*\.key, .* 1, 1\)' client.log
+    [[ $(wl-paste -n --type text/plain) == keep ]]
+    echo "PASS: $mode, Esc and clipboard unchanged"
+done
+for target in 1 2; do
+    mkdir "region-$target"
+    cd "region-$target"
+    ln -s ../wayland-1 wayland-1
+    if [[ $target == 1 ]]; then
+        export CURSOR='200, 100'
+        geometry=720x468+144+108
+        expected=720x468
+        cx=342; cy=252; outside=810; cropped=630
+        opts=(--region)
+    else
+        export CURSOR='960, 96'
+        geometry=400x260+80+60
+        expected=400x260
+        cx=190; cy=140; outside=450; cropped=350
+        opts=()
+    fi
+    swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
+    bg=$!
+    wtype "${keys[@]}" -s 1100 -k s -s 430 -P c -s 400 -p c -k u -s 350 \
+        -M ctrl -k r -m ctrl -s 350 -k f -s 300 -k space -s 300 -k y \
+        -s 650 -k f -s 250 -M shift -P c -s 500 -p c -m shift -k Return -s 650 &
+    keyboard=$!
+    sleep 0.4
+    WAYLAND_DEBUG=client timeout 8s "$1" "${opts[@]}" 2>client.log &
+    client=$!
+    sleep 0.35
+    kill "$bg"
+    REGION=1 TARGET=$target "$2" --ignored || { grep -E 'wl_keyboard@.*key,|Error' client.log; exit 1; }
+    wait "$client" || { tail -20 client.log; exit 1; }
+    wait "$keyboard"
+    [[ ! -e errors ]] || { cat errors; exit 1; }
+    wl-paste --type image/png > final.png
+    cmp selected.ppm undone.ppm
+    cmp ellipse.ppm redone.ppm
+    check_ink ellipse 190 100
+    check_ink circle 315 210
+    check_light locked.ppm ellipse.ppm "$cx" "$cy" 99 101
+    check_light locked.ppm ellipse.ppm "$outside" "$cy" 23 27
+    cmp first.png swappy.png
+    [[ $(magick identify -format '%wx%h' first.png) == "$expected" ]]
+    [[ $(magick identify -format '%wx%h' final.png) == "$expected" ]]
+    magick final.png -depth 8 export.ppm
+    check_ink export 110 40
+    check_ink export 235 150
+    magick "$HOME/before-$target.ppm" -crop "$geometry" +repage ref.ppm
+    check_light export.ppm ref.ppm 0 0 99 101
+    check_light first.png ref.ppm 0 0 99 101
+    check_light first.png ref.ppm "$cropped" 0 23 27
+    echo "PASS: HEADLESS-$target region, undo, redo, spotlight lock, y, Enter, Swappy"
+    cd "$HOME"
 done
 
 # Only the compositor in this private runtime directory may receive output commands.

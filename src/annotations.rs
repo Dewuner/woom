@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use tiny_skia::{IntRect, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    IntRect, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 
 use crate::{App, overlay::Overlay, view::View};
@@ -11,6 +13,8 @@ pub enum Tool {
     Pen,
     Arrow,
     Rectangle,
+    Ellipse,
+    Circle,
 }
 
 struct Mark {
@@ -21,6 +25,7 @@ struct Mark {
 #[derive(Default)]
 pub struct Annotations {
     history: Vec<Mark>,
+    undone: Vec<Mark>,
     preview: Option<Mark>,
     dirty: bool,
 }
@@ -56,6 +61,7 @@ impl Annotations {
             && mark.visible()
         {
             self.history.push(mark);
+            self.undone.clear();
         }
     }
 
@@ -66,13 +72,33 @@ impl Annotations {
     pub fn undo(&mut self) {
         if self.drawing() {
             self.cancel();
-        } else if self.history.pop().is_some() {
+        } else if let Some(mark) = self.history.pop() {
+            self.undone.push(mark);
+            self.dirty = true;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if !self.drawing()
+            && let Some(mark) = self.undone.pop()
+        {
+            self.history.push(mark);
             self.dirty = true;
         }
     }
 
     pub fn needs_redraw(&self, view_changed: bool) -> bool {
         self.dirty || (view_changed && (!self.history.is_empty() || self.drawing()))
+    }
+
+    pub fn path(&self, view: View, size: (u32, u32)) -> Option<Path> {
+        let mut builder = PathBuilder::new();
+        for mark in self.history.iter().chain(&self.preview) {
+            if mark.visible() {
+                mark.append(&mut builder, view, size);
+            }
+        }
+        builder.finish()
     }
 
     pub fn draw(
@@ -85,13 +111,7 @@ impl Annotations {
         pixels: (u32, u32),
     ) -> Result<()> {
         self.dirty = false;
-        let mut builder = PathBuilder::new();
-        for mark in self.history.iter().chain(&self.preview) {
-            if mark.visible() {
-                mark.append(&mut builder, view, size);
-            }
-        }
-        let Some(path) = builder.finish() else {
+        let Some(path) = self.path(view, size) else {
             layer.hide();
             return Ok(());
         };
@@ -123,6 +143,15 @@ impl Annotations {
             -bounds.x() as f32 * sx,
             -bounds.y() as f32 * sy,
         );
+        Self::stroke(&mut pixmap, &path, transform);
+        layer.upload(qh, shm, raster, pixmap.data())?;
+        layer.subsurface.set_position(bounds.x(), bounds.y());
+        layer.viewport.set_destination(w.try_into()?, h.try_into()?);
+        layer.commit();
+        Ok(())
+    }
+
+    pub fn stroke(pixmap: &mut Pixmap, path: &Path, transform: Transform) {
         let mut paint = Paint::default();
         // ARGB8888 stores premultiplied BGRA bytes. Supply blue first to tiny-skia.
         for (width, [b, g, r, a]) in [(5.5, [24, 16, 16, 190]), (3.0, [56, 76, 255, 255])] {
@@ -133,13 +162,8 @@ impl Annotations {
                 line_join: LineJoin::Round,
                 ..Stroke::default()
             };
-            pixmap.stroke_path(&path, &paint, &stroke, transform, None);
+            pixmap.stroke_path(path, &paint, &stroke, transform, None);
         }
-        layer.upload(qh, shm, raster, pixmap.data())?;
-        layer.subsurface.set_position(bounds.x(), bounds.y());
-        layer.viewport.set_destination(w.try_into()?, h.try_into()?);
-        layer.commit();
-        Ok(())
     }
 }
 
@@ -149,28 +173,24 @@ impl Mark {
         let end = self.points[self.points.len() - 1];
         match self.tool {
             Tool::Pen => self.points.len() > 1,
-            Tool::Arrow => start != end,
-            Tool::Rectangle => start.0 != end.0 && start.1 != end.1,
+            Tool::Arrow | Tool::Circle => start != end,
+            Tool::Rectangle | Tool::Ellipse => start.0 != end.0 && start.1 != end.1,
         }
     }
 
     fn append(&self, path: &mut PathBuilder, view: View, size: (u32, u32)) {
         let (x, y) = view.screen_point(self.points[0], size);
-        path.move_to(x, y);
         if self.tool == Tool::Pen {
+            path.move_to(x, y);
             for &point in &self.points[1..] {
                 let (x, y) = view.screen_point(point, size);
                 path.line_to(x, y);
             }
             return;
         }
-        let (u, v) = view.screen_point(self.points[1], size);
-        if self.tool == Tool::Rectangle {
-            path.line_to(u, y);
-            path.line_to(u, v);
-            path.line_to(x, v);
-            path.close();
-        } else {
+        let (mut u, mut v) = view.screen_point(self.points[1], size);
+        if self.tool == Tool::Arrow {
+            path.move_to(x, y);
             path.line_to(u, v);
             let (dx, dy) = (x - u, y - v);
             let scale = (16.0 / dx.hypot(dy)).min(0.45);
@@ -178,6 +198,19 @@ impl Mark {
             path.line_to(u + dx - dy * 0.5, v + dy + dx * 0.5);
             path.move_to(u, v);
             path.line_to(u + dx + dy * 0.5, v + dy - dx * 0.5);
+            return;
+        }
+        if self.tool == Tool::Circle {
+            let diameter = (u - x).abs().max((v - y).abs());
+            u = x + diameter.copysign(u - x);
+            v = y + diameter.copysign(v - y);
+        }
+        if let Some(rect) = Rect::from_ltrb(x.min(u), y.min(v), x.max(u), y.max(v)) {
+            if self.tool == Tool::Rectangle {
+                path.push_rect(rect);
+            } else {
+                path.push_oval(rect);
+            }
         }
     }
 }
@@ -206,6 +239,33 @@ mod tests {
         ink.undo();
         assert!(ink.history.is_empty());
         assert!(ink.needs_redraw(false));
+    }
+
+    #[test]
+    fn redo_survives_a_cancel_but_not_a_new_stroke() {
+        let mut ink = Annotations::default();
+        ink.begin(Tool::Ellipse, (0.1, 0.2));
+        ink.extend((0.4, 0.4));
+        ink.finish();
+        let original = ink.path(View::default(), (800, 500)).unwrap().bounds();
+        assert_eq!((original.width(), original.height()), (240., 100.));
+        ink.undo();
+        ink.begin(Tool::Pen, (0.2, 0.3));
+        ink.cancel();
+        ink.redo();
+        assert_eq!(
+            ink.path(View::default(), (800, 500)).unwrap().bounds(),
+            original
+        );
+        ink.undo();
+        ink.begin(Tool::Circle, (0.4, 0.4));
+        ink.extend((0.3, 0.2));
+        ink.finish();
+        ink.redo();
+        assert_eq!(ink.history.len(), 1);
+        let circle = ink.path(View::default(), (800, 500)).unwrap().bounds();
+        assert!((circle.width() - 100.).abs() < 0.001);
+        assert!((circle.height() - 100.).abs() < 0.001);
     }
 
     #[test]
