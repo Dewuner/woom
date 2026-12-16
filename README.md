@@ -1,69 +1,114 @@
-# Woom
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/woom-wordmark.svg">
+    <img src="assets/woom-wordmark-light.svg" alt="Woom" width="264">
+  </picture>
+</h1>
 
-Woom 是为 Hyprland 做的 Rust 桌面演示工具。启动后会定格鼠标所在显示器的画面，你可以放大代码、拖动查看细节，用聚光灯、画笔、箭头和矩形标出讲解重点。另一块屏幕仍会刷新。
+**Woom 是一款为 Hyprland 设计的桌面放大镜和截图标注工具。** 冻结鼠标所在的屏幕，放大一行代码，圈出重点，再把带标注的选区复制到剪贴板。其他屏幕照常刷新。
 
-## 安装与运行
+![Woom 演示：滚轮放大 Rust 代码，用聚光灯突出缩放范围，画椭圆和箭头，最后框选并复制为 PNG](docs/woom.gif)
 
-在 Hyprland 会话中打开终端，确认 `hyprctl` 在 PATH 中。使用 x86_64 Linux 预编译包时，解压后进入目录，直接执行 `./woom`。
+*动图底部的按键提示和结尾的预览框为演示所加。框内是 Woom 实际复制的图片。*
 
-要从源码安装到 Cargo 的 bin 目录，请使用支持 Rust 2024 的工具链，在源码目录执行以下命令。
+## 快速开始
+
+在 Linux 的 Hyprland 会话中，确认能运行 `hyprctl`。使用支持 Rust 2024 的工具链，在项目目录执行以下命令。
 
 ```sh
 cargo install --path . --locked
 woom
 ```
 
-默认安装位置为 `~/.cargo/bin/woom`。如果终端找不到 `woom`，可以直接运行这个路径。更新时在新版本源码目录重新执行安装命令，卸载使用 `cargo uninstall woom`。
+| 想做什么 | 怎么开始 | 怎么结束 |
+| --- | --- | --- |
+| 演示代码 | 运行 `woom`，滚轮放大，右键画线 | `Esc` 返回桌面 |
+| 截图标注 | 运行 `woom --region`，左键框选，松手后标注 | `Enter` 复制并退出 |
+| 演示中途截图 | 按 `S` 框选，或直接复制当前整屏视图 | `y` 复制后继续，`Enter` 复制后退出 |
 
-如果只想从源码试运行，可以在项目目录执行以下命令。
+复制 PNG 需要 `wl-clipboard` 提供的 `wl-copy`。只用放大镜和标注时可以跳过这个依赖。
+
+<details>
+<summary>试运行、预编译包和卸载</summary>
+
+不安装也可以直接从源码运行。
 
 ```sh
 cargo build --release --locked
 ./target/release/woom
 ```
 
-## 操作
+使用 x86_64 Linux 预编译包时，解压后进入目录运行 `./woom`。v0.1.0 尚不支持动图中的区域截图和椭圆标注，体验完整流程请从当前源码构建。
 
-| 操作 | 效果 |
-| --- | --- |
-| 滚轮向上 / 向下 | 围绕鼠标平滑缩放，范围为 1 至 16 倍 |
-| 按住左键拖动 | 放大后画面跟随鼠标移动，快速松手可让画面滑行 |
-| 右键拖动 | 自由画线 |
-| 按住 `A` 再右键拖动 | 从起点画到箭头尖端 |
-| 按住 `R` 再右键拖动 | 从一个角拖到对角，画空心矩形 |
-| `Ctrl+Z` | 撤销最近一笔，绘制中按下则只取消当前这一笔 |
-| `F` | 开关跟随鼠标的聚光灯 |
-| `Ctrl` + 滚轮 | 聚光灯开启时，上滚扩大光圈，下滚缩小光圈 |
-| 主键区 `0` | 复位缩放和平移，取消正在画的一笔，保留已完成的标注和聚光灯设置 |
-| `Esc` | 退出并丢弃所有标注，返回实时桌面 |
+Cargo 默认安装到 `~/.cargo/bin/woom`。更新时在新版源码目录重新执行安装命令。卸载前移除对应的快捷键，再运行 `cargo uninstall woom`。
 
-鼠标进入冻结画面时会显示黑边白色十字光标。中心留空的位置就是落笔点，也是聚光灯的中心。缩放画面时光标大小保持不变。
+</details>
 
-按下右键时画面停住，工具随这一笔锁定。松开右键完成标注，松开 `A` 或 `R` 后下一笔恢复画笔。标注跟着内容缩放和平移，线宽保持不变。
+## 应用菜单和图标
 
-聚光灯初始半径为 180 个逻辑像素，最小为 40，最大为屏幕短边的 80%。直接滚动仍会缩放画面，光圈大小保持不变。
+通过 Cargo 安装后，可在项目目录运行以下命令，将 Woom 加入当前用户的应用菜单。支持桌面操作的启动器还会提供「区域截图」入口。
 
-想精确停在某行代码上，可以先停一下再松开左键。滑行途中再按左键可立即停住，反向滚动也会打断之前的缩放。
-
-缩小时如果视图会越过截图边界，Woom 会把视图移回边界内，鼠标指向的内容可能随之移动。
-
-可以先在浏览器播放一段视频，然后把鼠标放在视频所在屏幕上再启动 Woom。画面会停在启动那一刻，声音和底层应用继续运行。按 Esc 后能看到视频已经向前播放。
-
-覆盖层获得键盘焦点，失去焦点或合成器关闭图层时退出。如果副屏重连时合成器立即交还焦点，演示会继续。Woom 只在内存中保留这一帧，不生成截图文件，不常驻。若需限制第一次试运行的时长，可用 `timeout 5s woom`。
-
-用 OBS 演示时，选择 PipeWire 的整屏采集，选中 Woom 要冻结的显示器，并开启鼠标光标采集。先试录几秒，确认回放里能看到十字光标、聚光灯和标注。
-
-## 可选快捷键
-
-如果使用 Hyprland Lua 配置，确认 `Super+Z` 空闲后，可将以下绑定加入个人快捷键配置。若自定义了 Cargo 安装目录，请相应调整路径。
-
-```lua
-hl.bind("SUPER + Z", hl.dsp.exec_cmd(os.getenv("HOME") .. "/.cargo/bin/woom"))
+```sh
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+mkdir -p "$data/icons" "$data/applications"
+cp -R assets/icons/hicolor "$data/icons/"
+sed "s|^Exec=woom|Exec=$(command -v woom)|" assets/woom.desktop > "$data/applications/woom.desktop"
 ```
 
-将鼠标移到要演示的屏幕上按 `Super+Z`，出现十字光标后即可缩放或标注。按 `Esc` 返回桌面。卸载前请移除这条绑定。
+## Hyprland 快捷键
 
-## 测试
+Woom 按需启动，不常驻。下面是可选的 Hyprland Lua 配置，使用前请确认按键空闲，安装路径正确。
+
+```lua
+local woom = os.getenv("HOME") .. "/.cargo/bin/woom"
+hl.bind("SUPER + Z", hl.dsp.exec_cmd(woom))
+hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd(woom .. " --region"))
+```
+
+把鼠标移到要演示的显示器，按 `Super+Z` 开始演示，或按 `Super+Shift+Z` 直接框选。
+
+## 操作速查
+
+十字光标的中心就是落笔点。画形状时先按住对应的键，再用右键拖动。松开右键完成这一笔，松开工具键就能继续自由画线。
+
+| 缩放与聚光灯 | 效果 |
+| --- | --- |
+| 滚轮 | 围绕鼠标缩放，范围为 1 至 16 倍 |
+| 左键拖动 | 平移放大的画面，快速松手可滑行，再按左键停住 |
+| 主键区 `0` | 复位视图，保留已完成的标注和聚光灯设置 |
+| `F` | 开关聚光灯 |
+| 空格 | 锁定光圈位置，再按恢复跟随鼠标 |
+| `Ctrl` + 滚轮 | 调整光圈半径 |
+
+| 绘制与修改 | 效果 |
+| --- | --- |
+| 右键拖动 | 自由画线 |
+| `A` + 右键拖动 | 画箭头，松手处是箭头尖端 |
+| `R` + 右键拖动 | 画矩形 |
+| `C` + 右键拖动 | 画椭圆 |
+| `Shift+C` + 右键拖动 | 画正圆 |
+| `u` 或 `Ctrl+Z` | 撤销上一笔，绘制中按下则取消当前笔迹 |
+| `Ctrl+R` | 重做，画完新的一笔后清空重做记录 |
+
+### 截图与保存
+
+- **框选**　按 `S` 后左键拖出选区。松手后选框固定，可以缩放、平移框内的内容，或再按 `S` 重选。框选完成前复制键无效。
+- **复制**　按 `y` 复制后继续编辑，或按 `Enter` 复制成功后退出。复制失败时保留画面，可重试。按 `Esc` 退出会保留剪贴板已有的内容。
+- **另存**　安装 `notify-send`（libnotify）、`timeout` 和 Swappy，使用支持操作按钮的通知服务。复制后约 10 秒内点击「打开 Swappy」即可继续编辑或保存。连续复制时，每条通知打开它对应的图片。
+
+导出的 PNG 按屏幕物理像素生成，保留当前缩放、标注和聚光灯效果，去掉十字光标和选区边框。Woom 不自动保存文件。剪贴板管理器可能保留图片历史。
+
+<details>
+<summary>演示和 OBS 录制提示</summary>
+
+- Woom 只捕获启动时的一帧。底层应用和声音继续运行，按 `Esc` 即可回到实时画面。覆盖层失去键盘焦点或被合成器关闭时也会退出。第一次试用可以运行 `timeout 5s woom`。
+- 要精确停在一行代码上，拖动后稍停再松手。缩小到画面边缘时，Woom 会调整视图以免露出空白。
+- 标注跟随内容移动和缩放，线宽保持不变。聚光灯初始半径为 180 个逻辑像素，可在 40 个逻辑像素和屏幕短边的 80% 之间调整。
+- 在 OBS 里使用 PipeWire 整屏采集，选中要演示的显示器并开启鼠标光标采集。先试录几秒，确认回放中能看见十字光标、聚光灯和标注。
+
+</details>
+
+## 开发与测试
 
 ```sh
 cargo fmt --check
@@ -72,8 +117,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-构建 Release 后，运行 `bash tests/freeze.sh` 可做双屏集成测试。该测试需要 Sway、swaymsg、swaybg、grim、wtype、jq、ImageMagick 7 和 dbus-run-session，日常运行 Woom 无需这些软件。`cargo test` 默认跳过的虚拟鼠标测试由该脚本启动。
+双屏集成测试需要 Sway、swaymsg、swaybg、grim、wl-clipboard、wtype、jq、ImageMagick 7 和 dbus-run-session。
 
-脚本在隔离的无头 Wayland 会话中模拟两组 Hyprland 鼠标坐标，检查缩放锚点、拖动和滑行距离、聚光灯亮度及半径、静止时的帧请求和 Esc 退出。它还会绘制三种标注，检查缩放和平移后的笔迹位置，逐像素比对复位和每次撤销后的画面。
+```sh
+cargo build --release --locked
+bash tests/freeze.sh
+```
 
-脚本还会报告从启动到获得键盘焦点的耗时，检查进程被强制结束后的桌面恢复、副屏重连、目标屏移除、重新启动和键盘断开。OBS 录制单独验证，结果和测试环境见[架构说明](docs/architecture.md)。
+脚本在隔离的无头 Wayland 会话中运行虚拟鼠标测试，检查混合缩放、标注、聚光灯、截图像素、剪贴板、退出和屏幕重连。OBS 录制单独验证。
+
+[架构与验证记录](docs/architecture.md) · [开发路线](ROADMAP.md) · [应用图标](assets/icons/hicolor/scalable/apps/woom.svg) · [单色图标](assets/icons/hicolor/symbolic/apps/woom-symbolic.svg) · [各尺寸 PNG](assets/icons/hicolor)

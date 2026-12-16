@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Woom
+Comment=Freeze, magnify and annotate the screen
+Comment[zh_CN]=冻结屏幕、放大和标注
+Exec=woom
+Icon=woom
+Terminal=false
+Categories=Utility;
+Keywords=zoom;magnifier;screenshot;annotation;
+Keywords[zh_CN]=放大镜;截图;标注;演示;
+Actions=Region;
+
+[Desktop Action Region]
+Name=Capture a region
+Name[zh_CN]=区域截图
+Exec=woom --region

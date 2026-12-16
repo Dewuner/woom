@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="184" viewBox="0 0 660 184">
+  <title>Woom</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#121421" stroke-width="40">
+      <path d="M26 30 51 103Q61 131 74 103L108 30 142 103Q155 131 165 103L190 30"/>
+      <path d="M494 116V70a35 40 0 0 1 70 0v46M564 70a35 40 0 0 1 70 0v46"/>
+    </g>
+    <g stroke="#139887">
+      <path d="M246 112 216 164" stroke-width="28"/>
+      <circle cx="270" cy="73" r="48" stroke-width="32"/>
+    </g>
+    <circle cx="404" cy="73" r="64" fill="#AD89F2"/>
+    <path d="M404 43v17m0 26v17m-30-30h17m26 0h17" stroke="#121421" stroke-width="10"/>
+  </g>
+</svg>

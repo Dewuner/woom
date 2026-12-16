@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Woom</title>
+  <g fill="none" stroke="#76E7D4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M94 94 115 115" stroke-width="14"/>
+    <circle cx="59" cy="59" r="50" fill="#121421" stroke-width="12"/>
+    <path d="M29 50v7c0 13 5 19 15 19s15-9 15-24c0 15 5 24 15 24s15-6 15-19v-7" stroke-width="13"/>
+    <path d="M79 75q11 0 18 9" stroke-width="11"/>
+  </g>
+</svg>
