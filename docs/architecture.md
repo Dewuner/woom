@@ -9,7 +9,7 @@
 1. [output.rs](../src/output.rs) 通过 [xdg-output v3](https://wayland.app/protocols/xdg-output-unstable-v1) 收集每个屏幕的逻辑位置和宽高。读取一次 `hyprctl cursorpos`，按左闭右开、上闭下开的矩形选屏。坐标已在同一空间，不再乘缩放系数。找不到输出时直接报错。
 2. [capture.rs](../src/capture.rs) 用 [ext-image-capture-source](https://wayland.app/protocols/ext-image-capture-source-v1) 和 [ext-image-copy-capture](https://wayland.app/protocols/ext-image-copy-capture-v1) 创建不含鼠标的捕获会话。等候尺寸和格式协商结束后，按物理尺寸创建匿名 memfd 和 wl_shm 缓冲区。首帧声明整屏损伤，收到 ready 后销毁捕获帧和会话。
 3. [main.rs](../src/main.rs) 在同一输出创建 [Layer Shell](https://wayland.app/protocols/wlr-layer-shell-unstable-v1) 的 overlay，四边锚定，独占区域为 -1，以覆盖面板。先空提交，确认 configure 后复用截图缓冲区，应用捕获变换，用 [viewporter](https://wayland.app/protocols/viewporter) 指定逻辑显示尺寸。仅在用户复制时编码 PNG。
-4. 申请独占键盘焦点。按下物理 Esc 或合成器关闭图层时退出。副屏重连可能在同一批事件中触发键盘离开和重新进入，因此分发完这批事件后才判断是否失去焦点。重新进入时按键盘提供的按键列表恢复 A、R 和 C 的状态。无键盘时拒绝开始，运行中丢失键盘时报错退出。连接断开后，合成器回收图层。
+4. 申请独占键盘焦点。按下物理 Esc 时先关闭帮助，帮助未打开时退出。合成器关闭图层时直接退出。副屏重连可能在同一批事件中触发键盘离开和重新进入，因此分发完这批事件后才判断是否失去焦点。重新进入时按键盘提供的按键列表恢复 A、R 和 C 的状态。无键盘时拒绝开始，运行中丢失键盘时报错退出。连接断开后，合成器回收图层。
 
 ## 缩放和平移
 
@@ -22,7 +22,7 @@
 
 ## 动画与输入
 
-[Crosshair](../src/overlay.rs) 在截图后创建独立的 28×28 逻辑像素光标。每次收到 `wl_pointer.enter`，用该事件的序列号调用 `set_cursor`，把热点设在透明的十字中心。合成器负责移动光标，鼠标停着时也能在进入画面后直接定位。冻结图像中不包含光标，移动时复用同一个缓冲区。
+[Crosshair](../src/overlay.rs) 在截图后创建独立的 28×28 逻辑像素光标。每次收到 `wl_pointer.enter`，用该事件的序列号调用 `set_cursor`，把热点固定在光标中心。合成器负责移动光标，鼠标停着时也能在进入画面后直接定位。冻结图像中不包含光标，移动时复用同一个缓冲区。切换颜色或按 Tab 循环切换十字、圆点、圆环、十字圆环时，向同一光标表面提交新缓冲区，指针静止时也能更新。
 
 [Camera](../src/view.rs) 在空闲、拖动、缩放和惯性滑行之间切换。[事件循环](../src/main.rs) 通过 `wl_surface.frame` 请求下一帧，同时最多等待一个回调。用单调时钟计算三次缓出进度，帧间隔变化时沿用同一条时间曲线。画面和光圈都静止后停止请求帧。
 
@@ -44,7 +44,18 @@
 
 - `View::image_point` 将光标比例换算为整张截图上的位置，每轴取 `起点 + 光标比例 × span`。`View::screen_point` 反向计算当前视图中的逻辑像素位置。每次从原始坐标绘制，避免反复缩放累积误差。
 - [overlay.rs](../src/overlay.rs) 管理标注、聚光灯和选区各自的同步子表面与缓冲区。标注位于截图上方、聚光灯遮罩下方。子表面都不接收输入，随父表面一起提交。
-- 为了绘制抗锯齿曲线、圆形端点和接缝，使用 tiny-skia 的路径描边功能。红色线条保持 3 个逻辑像素宽，外加深色轮廓。笔迹或视图变化时，按物理分辨率绘制笔迹外接矩形与屏幕相交的区域。没有可见笔迹时解绑缓冲区。
+- 为了绘制抗锯齿曲线、圆形端点和接缝，使用 tiny-skia 的路径描边功能。每笔在按下右键时记录颜色，按绘制顺序只合并相邻的同色路径，以便重叠笔迹和导出的 PNG 保持一致。线条保持 3 个逻辑像素宽，外加深色轮廓。笔迹或视图变化时，按物理分辨率绘制笔迹外接矩形与屏幕相交的区域。没有可见笔迹时解绑缓冲区。
+
+## 快捷键面板和色板
+
+[panel.rs](../src/panel.rs) 复用一个无输入区域的同步子表面，叠在选区上方。Shift 加物理斜杠键切换右侧帮助。数字键选色时在当前面板标出颜色，没有打开帮助时在底部短暂显示色板。等待 1.2 秒超时期间用 rustix 的 poll 等待 Wayland 事件，避免静止时持续请求动画帧。导出流程不读取这些子表面。
+
+静态文字和背景以两倍尺寸嵌入，运行时由 tiny-skia 绘制实际色标，不依赖系统字体。修改 SVG 后，在项目根目录使用 librsvg 和 Iosevka（Medium 和 Bold） 重新生成对应 PNG。
+
+```sh
+rsvg-convert -z 2 assets/help.svg -o assets/help.png
+rsvg-convert -z 2 assets/palette.svg -o assets/palette.png
+```
 
 ## 区域和复制
 

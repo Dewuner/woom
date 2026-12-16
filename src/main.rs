@@ -3,11 +3,12 @@ mod capture;
 mod export;
 mod output;
 mod overlay;
+mod panel;
 mod selection;
 mod spotlight;
 mod view;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use annotations::{Annotations, Tool};
 use anyhow::{Context, Result, ensure};
@@ -36,6 +37,9 @@ struct App {
     pointer: Option<wl_pointer::WlPointer>,
     crosshair: Option<overlay::Crosshair>,
     cursor: (f64, f64),
+    style: overlay::CursorStyle,
+    help: bool,
+    palette_until: Option<Instant>,
     camera: view::Camera,
     spotlight: spotlight::Spotlight,
     ctrl: bool,
@@ -83,7 +87,8 @@ fn main() -> Result<()> {
     // Capture before mapping the layer so the snapshot cannot include itself.
     let shm: WlShm = globals.bind(&qh, 1..=1, ())?;
     let (buffer, original) = app.snapshot(&globals, &mut queue, &output, &shm)?;
-    app.crosshair = Some(overlay::Crosshair::new(&qh, &compositor, &shm)?);
+    app.crosshair = Some(overlay::Crosshair::new(&qh, &compositor));
+    let mut cursor_look = None;
     let surface = compositor.create_surface(&qh, ());
     let transform = app.capture.transform.context("missing frame transform")?;
     surface.set_buffer_transform(transform);
@@ -116,12 +121,29 @@ fn main() -> Result<()> {
     let mut ink = new_layer();
     let mut light = new_layer();
     let mut shade = new_layer();
+    let mut panel_layer = new_layer();
+    let mut last_panel = None;
     let mut last_selection = Selection::Full;
     let mut drawn = (None, app.camera.view);
     let mut last_mask = None;
     let mut last_cursor = app.cursor;
     while !app.quit {
-        queue.blocking_dispatch(&mut app)?;
+        // Only the palette has a deadline. Sleep until input or expiry without requesting frames.
+        if let Some(end) = app.palette_until {
+            use rustix::event::{PollFd, PollFlags, poll};
+            queue.flush()?;
+            let timeout = end.saturating_duration_since(Instant::now()).try_into()?;
+            match poll(&mut [PollFd::new(&conn, PollFlags::IN)], Some(&timeout)) {
+                Ok(0) => app.palette_until = None,
+                Err(rustix::io::Errno::INTR) => continue,
+                result => {
+                    result?;
+                    queue.blocking_dispatch(&mut app)?;
+                }
+            }
+        } else {
+            queue.blocking_dispatch(&mut app)?;
+        }
         ensure!(app.keyboard.is_some(), "keyboard disconnected");
         // A monitor change can return keyboard focus in the same event batch.
         if app.quit || app.focus_lost {
@@ -138,6 +160,19 @@ fn main() -> Result<()> {
                 Err(e) => export::report_error(&e),
             }
         }
+        let color = app.annotations.color;
+        let look = (app.style, color);
+        if cursor_look != Some(look) {
+            app.crosshair.as_mut().unwrap().update(
+                &qh,
+                &shm,
+                app.style,
+                annotations::COLORS[color],
+            )?;
+            cursor_look = Some(look);
+        }
+        let panel = app.panel(Instant::now()).map(|kind| (kind, color, size));
+        let panel_changed = panel != last_panel;
         let mask = app.spotlight.mask(size);
         let center = app.spotlight.center(app.cursor);
         let resized = drawn.0 != app.size;
@@ -149,7 +184,13 @@ fn main() -> Result<()> {
         let view_changed = drawn != (app.size, app.camera.view);
         let redraw_ink = app.annotations.needs_redraw(view_changed);
         if app.frame_pending
-            || !(animate || rebuild || moved || view_changed || redraw_ink || selection_changed)
+            || !(animate
+                || rebuild
+                || moved
+                || view_changed
+                || redraw_ink
+                || selection_changed
+                || panel_changed)
         {
             continue;
         }
@@ -173,6 +214,13 @@ fn main() -> Result<()> {
         if selection_changed {
             app.selection.draw(&mut shade, &qh, &shm, size)?;
             last_selection = app.selection;
+        }
+        if panel_changed {
+            match panel {
+                Some((kind, _, _)) => kind.draw(&mut panel_layer, &qh, &shm, size, color)?,
+                None => panel_layer.hide(),
+            }
+            last_panel = panel;
         }
         if view_changed {
             let (x, y, w, h) = app.camera.view.source(pixels);
@@ -378,7 +426,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         _: &QueueHandle<Self>,
     ) {
         const KEY_ESC: u32 = 1;
+        const KEY_1: u32 = 2;
+        const KEY_6: u32 = 7;
         const KEY_0: u32 = 11;
+        const KEY_TAB: u32 = 15;
         const KEY_R: u32 = 19;
         const KEY_Y: u32 = 21;
         const KEY_U: u32 = 22;
@@ -388,6 +439,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         const KEY_F: u32 = 33;
         const KEY_Z: u32 = 44;
         const KEY_C: u32 = 46;
+        const KEY_SLASH: u32 = 53;
         const KEY_SPACE: u32 = 57;
         // shortcut: standard XKB Control bit, resolve by name for custom modifier maps.
         const CONTROL: u32 = 1 << 2;
@@ -409,6 +461,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
             } => {
                 let pressed = state == wl_keyboard::KeyState::Pressed;
                 match key {
+                    KEY_1..=KEY_6 if pressed && !app.ctrl && !app.shift => {
+                        app.annotations.color = (key - KEY_1) as usize;
+                        if !app.help {
+                            app.palette_until = Some(Instant::now() + Duration::from_millis(1200));
+                        }
+                    }
+                    KEY_TAB if pressed => app.style = app.style.next(),
+                    KEY_SLASH if pressed && app.shift => {
+                        app.help = !app.help;
+                        app.palette_until = None;
+                    }
+                    KEY_ESC if pressed && app.help => app.help = false,
                     KEY_A => app.arrow = pressed,
                     KEY_C => app.circle = pressed,
                     KEY_R if pressed && app.ctrl => app.annotations.redo(),

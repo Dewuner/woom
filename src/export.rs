@@ -84,13 +84,12 @@ impl App {
         result.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
         drop(source);
         let (sx, sy) = (pw / size.0 as f32, ph / size.1 as f32);
-        if let Some(path) = self.annotations.path(self.camera.view, size) {
-            Annotations::stroke(
-                &mut result,
-                &path,
-                Transform::from_row(sx, 0., 0., sy, -left, -top),
-            );
-        }
+
+        Annotations::stroke(
+            &mut result,
+            &self.annotations.paths(self.camera.view, size),
+            Transform::from_row(sx, 0., 0., sy, -left, -top),
+        );
         let mask = self.spotlight.mask(size);
         let (cx, cy) = self.spotlight.center(self.cursor);
         let (cx, cy) = (cx * f64::from(size.0), cy * f64::from(size.1));

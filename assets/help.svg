@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="280" height="700" viewBox="0 0 280 700" font-family="Iosevka" font-weight="500" font-size="16" fill="#EEF2FF">
+  <rect x="1" y="1" width="278" height="698" rx="16" fill="#121421" fill-opacity=".96" stroke="#51516C" stroke-width="1.5"/>
+  <image x="18" y="13" width="32" height="32" href="icons/hicolor/scalable/apps/woom.svg"/>
+  <text x="57" y="36" font-weight="bold" font-size="23">Woom</text>
+  <text x="260" y="34" text-anchor="end" fill="#B9BDDA" font-size="15">? / Esc  Close help</text>
+  <text x="20" y="70" fill="#C5A3FF" font-size="15" font-weight="bold">NAVIGATION</text>
+  <path d="M112 65H260" stroke="#39394F"/>
+  <text y="92"><tspan x="20" fill="#76E7D4">Scroll</tspan><tspan x="260" text-anchor="end">Zoom in / out</tspan></text>
+  <text y="114"><tspan x="20" fill="#76E7D4">Left drag</tspan><tspan x="260" text-anchor="end">Pan</tspan></text>
+  <text y="136"><tspan x="20" fill="#76E7D4">0</tspan><tspan x="260" text-anchor="end">Reset view</tspan></text>
+  <text y="158"><tspan x="20" fill="#76E7D4">Tab</tspan><tspan x="260" text-anchor="end">Cycle cursor</tspan></text>
+  <text x="20" y="190" fill="#C5A3FF" font-size="15" font-weight="bold">SPOTLIGHT</text>
+  <path d="M104 185H260" stroke="#39394F"/>
+  <text y="212"><tspan x="20" fill="#76E7D4">F</tspan><tspan x="260" text-anchor="end">Toggle spotlight</tspan></text>
+  <text y="234"><tspan x="20" fill="#76E7D4">Space</tspan><tspan x="260" text-anchor="end">Lock / unlock position</tspan></text>
+  <text y="256"><tspan x="20" fill="#76E7D4">Ctrl + Scroll</tspan><tspan x="260" text-anchor="end">Adjust radius</tspan></text>
+  <text x="20" y="288" fill="#C5A3FF" font-size="15" font-weight="bold">ANNOTATION</text>
+  <path d="M112 283H260" stroke="#39394F"/>
+  <text y="310"><tspan x="20" fill="#76E7D4">Right drag</tspan><tspan x="260" text-anchor="end">Freehand</tspan></text>
+  <text y="332"><tspan x="20" fill="#76E7D4">A + right drag</tspan><tspan x="260" text-anchor="end">Arrow</tspan></text>
+  <text y="354"><tspan x="20" fill="#76E7D4">R + right drag</tspan><tspan x="260" text-anchor="end">Rectangle</tspan></text>
+  <text y="376"><tspan x="20" fill="#76E7D4">C + right drag</tspan><tspan x="260" text-anchor="end">Ellipse</tspan></text>
+  <text y="398"><tspan x="20" fill="#76E7D4">Shift+C + right drag</tspan><tspan x="260" text-anchor="end">Circle</tspan></text>
+  <text x="20" y="430" fill="#C5A3FF" font-size="15" font-weight="bold">EDIT</text>
+  <path d="M64 425H260" stroke="#39394F"/>
+  <text y="452"><tspan x="20" fill="#76E7D4">U / Ctrl+Z</tspan><tspan x="260" text-anchor="end">Undo</tspan></text>
+  <text y="474"><tspan x="20" fill="#76E7D4">Ctrl+R</tspan><tspan x="260" text-anchor="end">Redo</tspan></text>
+  <text x="20" y="506" fill="#C5A3FF" font-size="15" font-weight="bold">CAPTURE</text>
+  <path d="M88 501H260" stroke="#39394F"/>
+  <text y="528"><tspan x="20" fill="#76E7D4">S → left drag</tspan><tspan x="260" text-anchor="end">Select region</tspan></text>
+  <text y="550"><tspan x="20" fill="#76E7D4">Y</tspan><tspan x="260" text-anchor="end">Copy and keep editing</tspan></text>
+  <text y="572"><tspan x="20" fill="#76E7D4">Enter</tspan><tspan x="260" text-anchor="end">Copy and exit</tspan></text>
+  <text y="594"><tspan x="20" fill="#76E7D4">Esc twice</tspan><tspan x="260" text-anchor="end">Exit Woom</tspan></text>
+  <text x="20" y="626" fill="#C5A3FF" font-size="15" font-weight="bold">COLORS</text>
+  <path d="M80 621H260" stroke="#39394F"/>
+  <g text-anchor="middle" fill="#C3C7DF" font-size="15">
+    <text x="40" y="684">1</text>
+    <text x="80" y="684">2</text>
+    <text x="120" y="684">3</text>
+    <text x="160" y="684">4</text>
+    <text x="200" y="684">5</text>
+    <text x="240" y="684">6</text>
+  </g>
+</svg>

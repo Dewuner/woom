@@ -59,19 +59,20 @@ check_light() {
 check_ink() {
     local x=$2 y=$3
     if [[ $target == 1 ]]; then x=$((x*18/10)); y=$((y*18/10)); fi
-    local red
-    red=$(magick "$1.ppm" -format "%[fx:p{$x,$y}.r-p{$x,$y}.g > 0.4]" info:)
-    [[ $red == 1 ]] || { echo "Missing stroke in $1 at $x,$y"; exit 1; }
+    local match channel=${4:-r} other=g
+    if [[ $channel == b ]]; then other=r; fi
+    match=$(magick "$1.ppm" -format "%[fx:p{$x,$y}.$channel-p{$x,$y}.$other > 0.35]" info:)
+    [[ $match == 1 ]] || { echo "Missing stroke in $1 at $x,$y"; exit 1; }
 }
 
-# Sample the white arm, black outline and clear hotspot with cursor capture enabled.
+# Sample the red arm, black outline and clear hotspot with cursor capture enabled.
 check_cursor() {
     local x=$3 y=$4 arm=8 edge=1
     if [[ $target == 1 ]]; then x=$((x*18/10)); y=$((y*18/10)); arm=14; edge=2; fi
     local sample
     sample=$(magick "$1.ppm" "$2" -format \
         "%[fx:u.p{$((x+arm)),$((y-1))}.r > 0.8] %[fx:u.p{$((x+arm)),$((y+edge))}.r < 0.4] %[fx:u.p{$x,$y}==v.p{$x,$y}]\n" info: | sed -n '1p')
-    [[ $sample == '1 1 1' ]] || { echo "$1 ($x,$y) white/black/clear = $sample"; exit 1; }
+    [[ $sample == '1 1 1' ]] || { echo "$1 ($x,$y) red/black/clear = $sample"; exit 1; }
 }
 
 for target in 1 2; do
@@ -187,11 +188,12 @@ fi
 NOTIFY
 printf '%s\n' '#!/bin/sh' 'test "$*" = "-f -" && cat > swappy.png' > swappy
 chmod +x notify-send swappy
-# Reserve physical R=19, Y=21, U=22, Enter=28, S=31, F=33, C=46, Space=57.
-keys=(-d 1 -k Escape 1234567890bdeghijrkyulmnop -k Return qastf)
+# Reserve physical R=19, Y=21, U=22, Enter=28, S=31, F=33, C=46, Slash=53, Space=57, Tab=15.
+keys=(-d 1 -k Escape 1234567890bde -k Tab hijrkyulmnop -k Return qastf)
 for i in {1..12}; do keys+=(-k "F$i"); done
 keys+=(-k c)
-for i in {13..22}; do keys+=(-k "F$i"); done
+for i in {13..18}; do keys+=(-k "F$i"); done
+keys+=(-k slash -k F20 -k F21 -k F22)
 keys+=(-k space)
 # An unfinished selection and a failed copy must both leave Esc available.
 printf 'keep' | wl-copy --type text/plain
@@ -215,6 +217,42 @@ for mode in waiting failure; do
     [[ $(wl-paste -n --type text/plain) == keep ]]
     echo "PASS: $mode, Esc and clipboard unchanged"
 done
+# Test the timed palette and nonmodal help with a real clipboard export.
+(
+    mkdir controls && cd controls
+    export CURSOR='960, 96'
+    swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
+    bg=$!
+    wtype "${keys[@]}" -s 1100 -k 4 -s 1700 -M shift -k slash -m shift -s 600 \
+        -k Escape -s 500 -M shift -k slash -m shift -s 400 -k Return -s 400 &
+    keyboard=$!
+    sleep 0.4
+    WAYLAND_DEBUG=client timeout 7s "$1" 2>client.log &
+    client=$!
+    for key in 5 53 1; do
+        for attempt in {1..200}; do
+            if grep -Eq "wl_keyboard@.*\.key, .* $key, 1\)" client.log; then break; fi
+            sleep 0.02
+        done
+        grep -Eq "wl_keyboard@.*\.key, .* $key, 1\)" client.log
+        sleep 0.12
+        grim -t ppm -o HEADLESS-2 "key-$key.ppm"
+        if [[ $key == 5 ]]; then
+            sleep 1.25
+            grim -t ppm -o HEADLESS-2 expired.ppm
+        fi
+    done
+    wait "$client"
+    wait "$keyboard"
+    kill "$bg"
+    touch dismissed
+    cmp expired.ppm key-1.ppm
+    check_light key-53.ppm expired.ppm 600 270 5 42
+    [[ $(magick key-5.ppm -format '%[fx:p{340,413}.b-p{340,413}.r>0.35]' info:) == 1 ]]
+    wl-paste --type image/png | magick png:- -depth 8 copied.ppm
+    cmp "$HOME/before-2.ppm" copied.ppm
+    echo "PASS: palette expiry, help, Esc, export without controls"
+)
 for target in 1 2; do
     mkdir "region-$target"
     cd "region-$target"
@@ -236,7 +274,7 @@ for target in 1 2; do
     bg=$!
     wtype "${keys[@]}" -s 1100 -k s -s 430 -P c -s 400 -p c -k u -s 350 \
         -M ctrl -k r -m ctrl -s 350 -k f -s 300 -k space -s 300 -k y \
-        -s 650 -k f -s 250 -M shift -P c -s 500 -p c -m shift -k Return -s 650 &
+        -s 650 -k f -k 4 -k Tab -s 250 -M shift -P c -s 500 -p c -m shift -k Return -s 650 &
     keyboard=$!
     sleep 0.4
     WAYLAND_DEBUG=client timeout 8s "$1" "${opts[@]}" 2>client.log &
@@ -251,7 +289,8 @@ for target in 1 2; do
     cmp selected.ppm undone.ppm
     cmp ellipse.ppm redone.ppm
     check_ink ellipse 190 100
-    check_ink circle 315 210
+    check_ink dot 450 280 b
+    check_ink circle 315 210 b
     check_light locked.ppm ellipse.ppm "$cx" "$cy" 99 101
     check_light locked.ppm ellipse.ppm "$outside" "$cy" 23 27
     cmp first.png swappy.png
@@ -259,7 +298,7 @@ for target in 1 2; do
     [[ $(magick identify -format '%wx%h' final.png) == "$expected" ]]
     magick final.png -depth 8 export.ppm
     check_ink export 110 40
-    check_ink export 235 150
+    check_ink export 235 150 b
     magick "$HOME/before-$target.ppm" -crop "$geometry" +repage ref.ppm
     check_light export.ppm ref.ppm 0 0 99 101
     check_light first.png ref.ppm 0 0 99 101

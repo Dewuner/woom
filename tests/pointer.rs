@@ -129,6 +129,8 @@ fn virtual_pointer() {
             move_to(offset + 450, 280);
             snapshot("locked.ppm", 100);
             wait_key(21, 1);
+            wait_key(15, 1);
+            capture("dot.ppm", 80, true);
             wait_key(46, 2);
             draw(&[(280, 140), (350, 170)]);
             snapshot("circle.ppm", 110);

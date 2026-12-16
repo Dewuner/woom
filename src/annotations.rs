@@ -17,13 +17,24 @@ pub enum Tool {
     Circle,
 }
 
+pub const COLORS: [[u8; 3]; 6] = [
+    [255, 76, 56],
+    [249, 226, 175],
+    [166, 227, 161],
+    [137, 180, 250],
+    [203, 166, 247],
+    [255, 255, 255],
+];
+
 struct Mark {
+    color: usize,
     tool: Tool,
     points: Vec<Point>,
 }
 
 #[derive(Default)]
 pub struct Annotations {
+    pub color: usize,
     history: Vec<Mark>,
     undone: Vec<Mark>,
     preview: Option<Mark>,
@@ -37,6 +48,7 @@ impl Annotations {
 
     pub fn begin(&mut self, tool: Tool, point: Point) {
         self.preview = Some(Mark {
+            color: self.color,
             tool,
             points: vec![point],
         });
@@ -91,14 +103,30 @@ impl Annotations {
         self.dirty || (view_changed && (!self.history.is_empty() || self.drawing()))
     }
 
-    pub fn path(&self, view: View, size: (u32, u32)) -> Option<Path> {
+    pub fn paths(&self, view: View, size: (u32, u32)) -> Vec<(usize, Path)> {
+        let mut paths = Vec::new();
         let mut builder = PathBuilder::new();
-        for mark in self.history.iter().chain(&self.preview) {
-            if mark.visible() {
-                mark.append(&mut builder, view, size);
+        let mut color = self.color;
+        for mark in self
+            .history
+            .iter()
+            .chain(&self.preview)
+            .filter(|m| m.visible())
+        {
+            // Batch only adjacent colors so crossing strokes stay in drawing order.
+            if mark.color != color {
+                if let Some(path) = builder.finish() {
+                    paths.push((color, path));
+                }
+                builder = PathBuilder::new();
+                color = mark.color;
             }
+            mark.append(&mut builder, view, size);
         }
-        builder.finish()
+        if let Some(path) = builder.finish() {
+            paths.push((color, path));
+        }
+        paths
     }
 
     pub fn draw(
@@ -111,14 +139,22 @@ impl Annotations {
         pixels: (u32, u32),
     ) -> Result<()> {
         self.dirty = false;
-        let Some(path) = self.path(view, size) else {
+        let paths = self.paths(view, size);
+        let Some(bounds) = paths.iter().map(|(_, p)| p.bounds()).reduce(|a, b| {
+            Rect::from_ltrb(
+                a.left().min(b.left()),
+                a.top().min(b.top()),
+                a.right().max(b.right()),
+                a.bottom().max(b.bottom()),
+            )
+            .unwrap()
+        }) else {
             layer.hide();
             return Ok(());
         };
         // Limit the shared buffer to the visible ink plus the outline.
         let screen = IntRect::from_xywh(0, 0, size.0, size.1).context("invalid drawing area")?;
-        let Some(bounds) = path
-            .bounds()
+        let Some(bounds) = bounds
             .outset(5.0, 5.0)
             .and_then(|b| b.round_out())
             .and_then(|b| b.intersect(&screen))
@@ -143,7 +179,7 @@ impl Annotations {
             -bounds.x() as f32 * sx,
             -bounds.y() as f32 * sy,
         );
-        Self::stroke(&mut pixmap, &path, transform);
+        Self::stroke(&mut pixmap, &paths, transform);
         layer.upload(qh, shm, raster, pixmap.data())?;
         layer.subsurface.set_position(bounds.x(), bounds.y());
         layer.viewport.set_destination(w.try_into()?, h.try_into()?);
@@ -151,18 +187,22 @@ impl Annotations {
         Ok(())
     }
 
-    pub fn stroke(pixmap: &mut Pixmap, path: &Path, transform: Transform) {
+    pub fn stroke(pixmap: &mut Pixmap, paths: &[(usize, Path)], transform: Transform) {
         let mut paint = Paint::default();
         // ARGB8888 stores premultiplied BGRA bytes. Supply blue first to tiny-skia.
-        for (width, [b, g, r, a]) in [(5.5, [24, 16, 16, 190]), (3.0, [56, 76, 255, 255])] {
-            paint.set_color_rgba8(b, g, r, a);
-            let stroke = Stroke {
-                width,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Stroke::default()
-            };
-            pixmap.stroke_path(path, &paint, &stroke, transform, None);
+        for (color, path) in paths {
+            let [red, green, blue] = COLORS[*color];
+            for (width, [b, g, r, a]) in [(5.5, [24, 16, 16, 190]), (3.0, [blue, green, red, 255])]
+            {
+                paint.set_color_rgba8(b, g, r, a);
+                let stroke = Stroke {
+                    width,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(path, &paint, &stroke, transform, None);
+            }
         }
     }
 }
@@ -220,6 +260,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colors_are_locked_at_press_and_preserve_overlap_order() {
+        let mut ink = Annotations::default();
+        for color in [0, 3, 0] {
+            ink.color = color;
+            ink.begin(Tool::Pen, (0.1, 0.5));
+            ink.color = 5;
+            ink.extend((0.9, 0.5));
+            ink.finish();
+        }
+        let sample = |ink: &Annotations| {
+            let paths = ink.paths(View::default(), (100, 100));
+            let mut image = Pixmap::new(100, 100).unwrap();
+            Annotations::stroke(&mut image, &paths, Transform::identity());
+            let p = image.pixel(50, 50).unwrap();
+            [p.blue(), p.green(), p.red()]
+        };
+        assert_eq!(sample(&ink), COLORS[0]);
+        ink.undo();
+        assert_eq!(sample(&ink), COLORS[3]);
+        ink.redo();
+        assert_eq!(sample(&ink), COLORS[0]);
+    }
+
+    #[test]
     fn undo_cancels_preview_before_removing_a_finished_stroke() {
         let mut ink = Annotations::default();
         let points = [(0.1, 0.2), (0.2, 0.1), (0.3, 0.2)];
@@ -247,14 +311,14 @@ mod tests {
         ink.begin(Tool::Ellipse, (0.1, 0.2));
         ink.extend((0.4, 0.4));
         ink.finish();
-        let original = ink.path(View::default(), (800, 500)).unwrap().bounds();
+        let original = ink.paths(View::default(), (800, 500))[0].1.bounds();
         assert_eq!((original.width(), original.height()), (240., 100.));
         ink.undo();
         ink.begin(Tool::Pen, (0.2, 0.3));
         ink.cancel();
         ink.redo();
         assert_eq!(
-            ink.path(View::default(), (800, 500)).unwrap().bounds(),
+            ink.paths(View::default(), (800, 500))[0].1.bounds(),
             original
         );
         ink.undo();
@@ -263,7 +327,7 @@ mod tests {
         ink.finish();
         ink.redo();
         assert_eq!(ink.history.len(), 1);
-        let circle = ink.path(View::default(), (800, 500)).unwrap().bounds();
+        let circle = ink.paths(View::default(), (800, 500))[0].1.bounds();
         assert!((circle.width() - 100.).abs() < 0.001);
         assert!((circle.height() - 100.).abs() < 0.001);
     }

@@ -1,4 +1,5 @@
 use std::io::Write;
+use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 use anyhow::Result;
 use wayland_client::{
@@ -20,43 +21,114 @@ use wayland_protocols::wp::viewporter::client::{
 
 use crate::{App, capture::shm_buffer};
 
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum CursorStyle {
+    #[default]
+    Cross,
+    Dot,
+    Ring,
+    Target,
+}
+
+impl CursorStyle {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Cross => Self::Dot,
+            Self::Dot => Self::Ring,
+            Self::Ring => Self::Target,
+            Self::Target => Self::Cross,
+        }
+    }
+
+    fn pixels(self, [r, g, b]: [u8; 3]) -> Pixmap {
+        let mut image = Pixmap::new(28, 28).unwrap();
+        let mut shape = PathBuilder::new();
+        if matches!(self, Self::Cross | Self::Target) {
+            for (x, y) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                shape.move_to(14. + 5. * x, 14. + 5. * y);
+                shape.line_to(14. + 12. * x, 14. + 12. * y);
+            }
+        }
+        if self != Self::Cross {
+            shape.push_circle(
+                14.,
+                14.,
+                match self {
+                    Self::Dot => 2.,
+                    Self::Ring => 10.,
+                    _ => 8.,
+                },
+            );
+        }
+        let path = shape.finish().unwrap();
+        let mut paint = Paint::default();
+        for (width, color) in [(4., Color::BLACK), (2., Color::from_rgba8(b, g, r, 255))] {
+            paint.set_color(color);
+            if self == Self::Dot {
+                image.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            image.stroke_path(
+                &path,
+                &paint,
+                &Stroke {
+                    width,
+                    line_cap: LineCap::Square,
+                    ..Default::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
+        image
+    }
+}
+
 pub struct Crosshair {
     surface: WlSurface,
-    buffer: WlBuffer,
+    buffer: Option<WlBuffer>,
 }
 
 impl Crosshair {
-    const RADIUS: i32 = 14;
-
-    pub fn new(qh: &QueueHandle<App>, compositor: &WlCompositor, shm: &WlShm) -> Result<Self> {
-        let side = 2 * Self::RADIUS as u32;
-        let (buffer, mut file) = shm_buffer(shm, qh, (side, side), Format::Argb8888)?;
-        let mut pixels = Vec::with_capacity((side * side * 4) as usize);
-        // Mirror one arm around the hotspot, leaving the center transparent.
-        for y in -Self::RADIUS..Self::RADIUS {
-            for x in -Self::RADIUS..Self::RADIUS {
-                let dx = x.max(-x - 1);
-                let dy = y.max(-y - 1);
-                let pixel: u32 = match (dx.min(dy), dx.max(dy)) {
-                    (0, 4..=12) => 0xffffffff,
-                    (0..=1, 3..=13) => 0xff000000,
-                    _ => 0,
-                };
-                pixels.extend_from_slice(&pixel.to_ne_bytes());
-            }
-        }
-        file.write_all(&pixels)?;
-        Ok(Self {
+    pub fn new(qh: &QueueHandle<App>, compositor: &WlCompositor) -> Self {
+        Self {
             surface: compositor.create_surface(qh, ()),
-            buffer,
-        })
+            buffer: None,
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        qh: &QueueHandle<App>,
+        shm: &WlShm,
+        style: CursorStyle,
+        color: [u8; 3],
+    ) -> Result<()> {
+        let (buffer, mut file) = shm_buffer(shm, qh, (28, 28), Format::Argb8888)?;
+        file.write_all(style.pixels(color).data())?;
+        self.attach(&buffer);
+        if let Some(old) = self.buffer.replace(buffer) {
+            old.destroy();
+        }
+        Ok(())
+    }
+
+    fn attach(&self, buffer: &WlBuffer) {
+        self.surface.attach(Some(buffer), 0, 0);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        self.surface.commit();
     }
 
     pub fn show(&self, pointer: &WlPointer, serial: u32) {
-        pointer.set_cursor(serial, Some(&self.surface), Self::RADIUS, Self::RADIUS);
-        self.surface.attach(Some(&self.buffer), 0, 0);
-        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        self.surface.commit();
+        pointer.set_cursor(serial, Some(&self.surface), 14, 14);
+        if let Some(buffer) = &self.buffer {
+            self.attach(buffer);
+        }
     }
 }
 
@@ -122,3 +194,26 @@ impl Overlay {
 delegate_noop!(App: ignore WlSubcompositor);
 delegate_noop!(App: ignore WlSubsurface);
 delegate_noop!(App: ignore WlRegion);
+
+#[test]
+fn cursor_cycle_keeps_the_hotspot_and_color() {
+    use CursorStyle::*;
+    let mut style = Cross;
+    for expected in [Cross, Dot, Ring, Target] {
+        assert_eq!(style, expected);
+        let image = style.pixels([137, 180, 250]);
+        let sample = |x| image.pixel(x, 14).unwrap();
+        assert_eq!(sample(14).alpha() == 255, style == Dot);
+        let x = match style {
+            Dot => 14,
+            Ring => 24,
+            _ => 21,
+        };
+        assert_eq!(
+            &image.data()[(14 * 28 + x) * 4..][..4],
+            &[250, 180, 137, 255]
+        );
+        style = style.next();
+    }
+    assert_eq!(style, Cross);
+}
