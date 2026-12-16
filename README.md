@@ -38,7 +38,7 @@ cargo build --release --locked
 ./target/release/woom
 ```
 
-使用 x86_64 Linux 预编译包时，解压后进入目录运行 `./woom`。v0.1.0 尚不支持动图中的区域截图和椭圆标注，体验完整流程请从当前源码构建。
+如果系统使用 glibc 2.43 或更高版本，可下载 [v0.2.0 的 x86_64 Linux 预编译包](https://github.com/Dewuner/woom/releases/download/v0.2.0/woom-0.2.0-x86_64-unknown-linux-gnu.tar.gz)，解压后进入目录运行 `./woom` 或 `./woom --region`。可用[发布页](https://github.com/Dewuner/woom/releases/tag/v0.2.0)的 `SHA256SUMS` 核对下载文件。
 
 Cargo 默认安装到 `~/.cargo/bin/woom`。更新时在新版源码目录重新执行安装命令。卸载前移除对应的快捷键，再运行 `cargo uninstall woom`。
 
