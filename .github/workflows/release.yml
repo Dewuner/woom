@@ -1,0 +1,81 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Check version and test
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -er '.packages[0].version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected v$version for this commit"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          cargo fmt --check
+          cargo check --locked
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build and package
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$HOME=/build -C strip=symbols" cargo build --release --locked
+          base="woom-$VERSION"
+          linux="$base-x86_64-unknown-linux-gnu"
+          mkdir dist
+          git archive --format=tar.gz --prefix="$base/" -o "dist/$base-source.tar.gz" HEAD -- Cargo.toml Cargo.lock README.md ROADMAP.md assets docs src tests
+          tar -xzf "dist/$base-source.tar.gz"
+          mv "$base" "$linux"
+          install -m755 target/release/woom "$linux/woom"
+          tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner -czf "dist/$linux.tar.gz" "$linux"
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tar -xOf "$linux.tar.gz" "$linux/woom" | cmp - ../target/release/woom
+          if [[ -f "../docs/releases/v$VERSION.md" ]]; then
+            cp "../docs/releases/v$VERSION.md" notes.md
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+      - name: Publish verified archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          notes=(--generate-notes)
+          if [[ -s notes.md ]]; then notes=(--notes-file notes.md); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Woom $GITHUB_REF_NAME" "${notes[@]}" SHA256SUMS *.tar.gz

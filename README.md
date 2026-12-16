@@ -38,7 +38,7 @@ cargo build --release --locked
 ./target/release/woom
 ```
 
-如果系统使用 glibc 2.43 或更高版本，可下载 [v0.2.0 的 x86_64 Linux 预编译包](https://github.com/Dewuner/woom/releases/download/v0.2.0/woom-0.2.0-x86_64-unknown-linux-gnu.tar.gz)，解压后进入目录运行 `./woom` 或 `./woom --region`。可用[发布页](https://github.com/Dewuner/woom/releases/tag/v0.2.0)的 `SHA256SUMS` 核对下载文件。
+可从 [GitHub Releases](https://github.com/Dewuner/woom/releases/latest) 下载文件名包含 `x86_64-unknown-linux-gnu` 的预编译包和 `SHA256SUMS`。在下载目录执行 `sha256sum --ignore-missing -c SHA256SUMS`，确认对应压缩包校验通过后解压，进入目录运行 `./woom` 或 `./woom --region`。
 
 Cargo 默认安装到 `~/.cargo/bin/woom`。更新时在新版源码目录重新执行安装命令。卸载前移除对应的快捷键，再运行 `cargo uninstall woom`。
 
@@ -69,7 +69,7 @@ hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd(woom .. " --region"))
 
 ## 操作速查
 
-按 **`?`（`Shift+/`）** 打开右侧快捷键面板。可以边看边画，再按 `?` 或 `Esc` 收起面板。面板关闭时，`Esc` 退出 Woom。下列配色、光标和帮助功能请使用当前源码构建，v0.2.0 预编译包尚未包含。
+按 **`?`（`Shift+/`）** 打开右侧快捷键面板。可以边看边画，再按 `?` 或 `Esc` 收起面板。面板关闭时，`Esc` 退出 Woom。配色、光标切换和帮助面板从 v0.3.0 起提供。
 
 | 按键 | 效果 |
 | --- | --- |

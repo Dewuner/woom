@@ -84,3 +84,15 @@ rsvg-convert -z 2 assets/palette.svg -o assets/palette.png
 - 强制结束冻结进程后，目标屏与底层桌面逐像素一致。禁用再启用副屏时进程继续运行。禁用目标屏时合成器关闭图层，Woom 正常退出。恢复目标屏后可以再次启动，断开唯一的虚拟键盘时 Woom 报错退出。
 - 另用临时程序加载 libobs 33.0.3 的 `linux-pipewire` 插件，通过隔离的 PipeWire 和 xdg-desktop-portal-wlr 采集整个 640 × 480 输出，开启光标采集。FFmpeg 以 30 fps 无损编码为 FFV1，共 449 帧。解码为 RGB 后，十字光标、缩放、聚光灯、画笔、箭头、矩形、逐笔撤销及退出后的桌面都能匹配同次测试的截图。该录制检查独立于双屏脚本。
 - 未实测物理显示器插拔、屏幕旋转和真实 Hyprland 会话下的 OBS 界面及编码设置。
+
+## 自动发布
+
+[GitHub Actions](../.github/workflows/release.yml) 在 main 和版本标签上使用 Ubuntu 24.04、Rust 1.97.1 和 Cargo.lock 检查、测试并打包。main 仅保留 7 天的构建产物。只有匹配 Cargo 版本的 `v主版本.次版本.修订号` 标签才会启动具有发布权限的任务，校验压缩包后创建 GitHub Release。
+
+发布前同步修改 Cargo.toml 和 Cargo.lock，在本机运行 README 的隔离双屏测试。可把发布说明写入 `docs/releases/vX.Y.Z.md`，缺省时由 GitHub 生成。推送 main 并确认构建通过，再对同一提交执行以下命令。
+
+```sh
+version=$(cargo metadata --no-deps --locked --format-version 1 | jq -er '.packages[0].version')
+git tag -a "v$version" -m "Woom v$version"
+git push origin "refs/tags/v$version"
+```
