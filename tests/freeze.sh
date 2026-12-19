@@ -188,8 +188,8 @@ fi
 NOTIFY
 printf '%s\n' '#!/bin/sh' 'test "$*" = "-f -" && cat > swappy.png' > swappy
 chmod +x notify-send swappy
-# Reserve physical R=19, Y=21, U=22, Enter=28, S=31, F=33, C=46, Slash=53, Space=57, Tab=15.
-keys=(-d 1 -k Escape 1234567890bde -k Tab hijrkyulmnop -k Return qastf)
+# Reserve physical R=19, Y=21, U=22, Enter=28, S=31, D=32, F=33, C=46, Slash=53, Space=57, Tab=15.
+keys=(-d 1 -k Escape 1234567890bge -k Tab hijrkyulmnop -k Return qasdf)
 for i in {1..12}; do keys+=(-k "F$i"); done
 keys+=(-k c)
 for i in {13..18}; do keys+=(-k "F$i"); done
@@ -274,10 +274,11 @@ for target in 1 2; do
     bg=$!
     wtype "${keys[@]}" -s 1100 -k s -s 430 -P c -s 400 -p c -k u -s 350 \
         -M ctrl -k r -m ctrl -s 350 -k f -s 300 -k space -s 300 -k y \
-        -s 650 -k f -k 4 -k Tab -s 250 -M shift -P c -s 500 -p c -m shift -k Return -s 650 &
+        -s 650 -k f -k 4 -k Tab -s 250 -M shift -P c -s 500 -p c -m shift \
+        -P d -s 400 -M shift -s 480 -m shift -p d -k Return -s 650 &
     keyboard=$!
     sleep 0.4
-    WAYLAND_DEBUG=client timeout 8s "$1" "${opts[@]}" 2>client.log &
+    WAYLAND_DEBUG=client timeout 10s "$1" "${opts[@]}" 2>client.log &
     client=$!
     sleep 0.35
     kill "$bg"
@@ -291,6 +292,8 @@ for target in 1 2; do
     check_ink ellipse 190 100
     check_ink dot 450 280 b
     check_ink circle 315 210 b
+    check_ink free-line 200 260 b
+    check_ink snapped-line 200 240 b
     check_light locked.ppm ellipse.ppm "$cx" "$cy" 99 101
     check_light locked.ppm ellipse.ppm "$outside" "$cy" 23 27
     cmp first.png swappy.png
@@ -299,11 +302,12 @@ for target in 1 2; do
     magick final.png -depth 8 export.ppm
     check_ink export 110 40
     check_ink export 235 150 b
+    check_ink export 120 180 b
     magick "$HOME/before-$target.ppm" -crop "$geometry" +repage ref.ppm
     check_light export.ppm ref.ppm 0 0 99 101
     check_light first.png ref.ppm 0 0 99 101
     check_light first.png ref.ppm "$cropped" 0 23 27
-    echo "PASS: HEADLESS-$target region, undo, redo, spotlight lock, y, Enter, Swappy"
+    echo "PASS: HEADLESS-$target region, line snap, undo, redo, spotlight lock, y, Enter, Swappy"
     cd "$HOME"
 done
 

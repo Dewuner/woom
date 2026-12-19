@@ -12,6 +12,7 @@ type Point = (f64, f64);
 pub enum Tool {
     Pen,
     Arrow,
+    Line,
     Rectangle,
     Ellipse,
     Circle,
@@ -29,6 +30,7 @@ pub const COLORS: [[u8; 3]; 6] = [
 struct Mark {
     color: usize,
     tool: Tool,
+    snapped: bool,
     points: Vec<Point>,
 }
 
@@ -50,8 +52,23 @@ impl Annotations {
         self.preview = Some(Mark {
             color: self.color,
             tool,
+            snapped: false,
             points: vec![point],
         });
+    }
+
+    pub fn preview_tool(&self) -> Option<Tool> {
+        self.preview.as_ref().map(|mark| mark.tool)
+    }
+
+    pub fn set_snap(&mut self, enabled: bool) {
+        if let Some(mark) = &mut self.preview
+            && matches!(mark.tool, Tool::Arrow | Tool::Line)
+            && mark.snapped != enabled
+        {
+            mark.snapped = enabled;
+            self.dirty = true;
+        }
     }
 
     pub fn extend(&mut self, point: Point) {
@@ -213,7 +230,7 @@ impl Mark {
         let end = self.points[self.points.len() - 1];
         match self.tool {
             Tool::Pen => self.points.len() > 1,
-            Tool::Arrow | Tool::Circle => start != end,
+            Tool::Arrow | Tool::Line | Tool::Circle => start != end,
             Tool::Rectangle | Tool::Ellipse => start.0 != end.0 && start.1 != end.1,
         }
     }
@@ -229,9 +246,26 @@ impl Mark {
             return;
         }
         let (mut u, mut v) = view.screen_point(self.points[1], size);
-        if self.tool == Tool::Arrow {
+        if matches!(self.tool, Tool::Line | Tool::Arrow) {
+            if self.snapped {
+                // Project onto the nearest axis or diagonal in logical screen pixels.
+                let (dx, dy) = (u - x, v - y);
+                let cutoff = std::f32::consts::SQRT_2 - 1.0; // tan(22.5°)
+                if dy.abs() <= cutoff * dx.abs() {
+                    v = y;
+                } else if dx.abs() <= cutoff * dy.abs() {
+                    u = x;
+                } else {
+                    let step = (dx.abs() + dy.abs()) * 0.5;
+                    u = x + step.copysign(dx);
+                    v = y + step.copysign(dy);
+                }
+            }
             path.move_to(x, y);
             path.line_to(u, v);
+            if self.tool == Tool::Line {
+                return;
+            }
             let (dx, dy) = (x - u, y - v);
             let scale = (16.0 / dx.hypot(dy)).min(0.45);
             let (dx, dy) = (dx * scale, dy * scale);
@@ -258,6 +292,52 @@ impl Mark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snap_previews_use_screen_angles_and_survive_undo() {
+        let mut ink = Annotations::default();
+        let size = (1024, 512);
+        let endpoints = |ink: &Annotations| {
+            let paths = ink.paths(View::default(), size);
+            let points = paths[0].1.points();
+            (
+                points[1].x - points[0].x,
+                points[1].y - points[0].y,
+                points.len(),
+            )
+        };
+        for tool in [Tool::Line, Tool::Arrow] {
+            for (dx, dy, sx, sy) in [
+                (100., 40., 100., 0.),
+                (-20., -100., 0., -100.),
+                (-100., 60., -80., 80.),
+                (60., -100., 80., -80.),
+            ] {
+                ink.begin(tool, (0.5, 0.5));
+                ink.extend((0.5 + dx / 1024., 0.5 + dy / 512.));
+                let raw = endpoints(&ink);
+                assert_eq!((raw.0, raw.1), (dx as f32, dy as f32));
+                assert_eq!(raw.2 == 2, tool == Tool::Line);
+                ink.set_snap(true);
+                let snapped = endpoints(&ink);
+                assert_eq!((snapped.0, snapped.1), (sx, sy));
+                ink.set_snap(false);
+                assert_eq!(endpoints(&ink), raw);
+                ink.set_snap(true);
+                ink.finish();
+                ink.set_snap(false);
+                ink.undo();
+                assert!(ink.paths(View::default(), size).is_empty());
+                ink.redo();
+                assert_eq!(endpoints(&ink), snapped);
+                ink.undo();
+            }
+        }
+        ink.begin(Tool::Line, (0., 0.));
+        ink.set_snap(true);
+        ink.finish();
+        assert!(ink.history.is_empty());
+    }
 
     #[test]
     fn colors_are_locked_at_press_and_preserve_overlap_order() {

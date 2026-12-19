@@ -134,6 +134,17 @@ fn virtual_pointer() {
             wait_key(46, 2);
             draw(&[(280, 140), (350, 170)]);
             snapshot("circle.ppm", 110);
+            wait_key(32, 1);
+            move_to(offset + 100, 240);
+            pointer.button(200, 0x111, ButtonState::Pressed);
+            pointer.frame();
+            move_to(offset + 300, 280);
+            snapshot("free-line.ppm", 100);
+            // Shift changes the preview while the pointer is stationary.
+            snapshot("snapped-line.ppm", 420);
+            pointer.button(800, 0x111, ButtonState::Released);
+            pointer.frame();
+            conn.roundtrip().unwrap();
             return;
         }
         wait_key(11, 2);

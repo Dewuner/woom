@@ -48,6 +48,10 @@ impl Spotlight {
         self.locked.unwrap_or(cursor)
     }
 
+    pub fn is_locked(&self) -> bool {
+        self.enabled() && self.locked.is_some()
+    }
+
     pub fn enabled(&self) -> bool {
         self.target.opacity > 0.0
     }

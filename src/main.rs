@@ -45,6 +45,7 @@ struct App {
     ctrl: bool,
     shift: bool,
     arrow: bool,
+    line: bool,
     rectangle: bool,
     circle: bool,
     selection: Selection,
@@ -52,6 +53,24 @@ struct App {
     annotations: Annotations,
     frame_pending: bool,
     quit: bool,
+}
+
+impl App {
+    fn tool(&self) -> Tool {
+        if self.arrow {
+            Tool::Arrow
+        } else if self.line {
+            Tool::Line
+        } else if self.rectangle {
+            Tool::Rectangle
+        } else if self.circle && self.shift {
+            Tool::Circle
+        } else if self.circle {
+            Tool::Ellipse
+        } else {
+            Tool::Pen
+        }
+    }
 }
 
 enum CopyAction {
@@ -371,21 +390,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
             } => match state {
                 ButtonState::Pressed => {
                     app.camera.stop();
-                    let tool = if app.arrow {
-                        Tool::Arrow
-                    } else if app.rectangle {
-                        Tool::Rectangle
-                    } else if app.circle {
-                        if app.shift {
-                            Tool::Circle
-                        } else {
-                            Tool::Ellipse
-                        }
-                    } else {
-                        Tool::Pen
-                    };
+                    let tool = app.tool();
                     app.annotations
                         .begin(tool, app.camera.view.image_point(app.cursor));
+                    app.annotations.set_snap(app.shift);
                 }
                 ButtonState::Released => app.annotations.finish(),
                 _ => (),
@@ -436,6 +444,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         const KEY_ENTER: u32 = 28;
         const KEY_A: u32 = 30;
         const KEY_S: u32 = 31;
+        const KEY_D: u32 = 32;
         const KEY_F: u32 = 33;
         const KEY_Z: u32 = 44;
         const KEY_C: u32 = 46;
@@ -453,6 +462,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 let modifiers = mods_depressed | mods_latched | mods_locked;
                 app.ctrl = modifiers & CONTROL != 0;
                 app.shift = modifiers & 1 != 0;
+                app.annotations.set_snap(app.shift);
             }
             wl_keyboard::Event::Key {
                 key,
@@ -473,6 +483,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                         app.palette_until = None;
                     }
                     KEY_ESC if pressed && app.help => app.help = false,
+                    KEY_D => app.line = pressed,
                     KEY_A => app.arrow = pressed,
                     KEY_C => app.circle = pressed,
                     KEY_R if pressed && app.ctrl => app.annotations.redo(),
@@ -506,6 +517,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
             wl_keyboard::Event::Enter { keys, .. } => {
                 app.focus_lost = false;
                 let (held, _) = keys.as_chunks::<4>();
+                app.line = held.contains(&KEY_D.to_ne_bytes());
                 app.arrow = held.contains(&KEY_A.to_ne_bytes());
                 app.rectangle = held.contains(&KEY_R.to_ne_bytes());
                 app.circle = held.contains(&KEY_C.to_ne_bytes());
