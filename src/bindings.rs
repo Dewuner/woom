@@ -1,4 +1,4 @@
-use crate::{App, CopyAction, Selection, view};
+use crate::{App, CopyAction, Selection, annotations::Width, panel::Panel, view};
 use anyhow::{Context, Result, bail};
 use std::{
     env, fs,
@@ -88,6 +88,8 @@ fn copy_triggers(name: &str, value: &toml::Value) -> Result<Vec<Trigger>> {
 
 #[derive(PartialEq)]
 pub struct Bindings {
+    pub stroke_width: Option<Key>,
+    pub initial_width: Width,
     pub arrow: Key,
     pub line: Key,
     pub rectangle: Key,
@@ -156,14 +158,32 @@ impl Bindings {
     fn parse(text: &str) -> Result<Self> {
         let mut root = text.parse::<toml::Table>()?;
         let section = root.remove("keybindings");
+        let drawing = root.remove("drawing");
         if let Some(name) = root.keys().next() {
             bail!("unknown setting {name}");
         }
-        match section {
-            None => Ok(Self::default()),
-            Some(toml::Value::Table(keys)) => Self::from_table(keys),
+        let mut bindings = match section {
+            None => Self::default(),
+            Some(toml::Value::Table(keys)) => Self::from_table(keys)?,
             _ => bail!("expected a [keybindings] table"),
+        };
+        if let Some(mut drawing) = drawing {
+            let settings = drawing
+                .as_table_mut()
+                .context("expected a [drawing] table")?;
+            if let Some(value) = settings.remove("stroke_width") {
+                let n = value
+                    .as_integer()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| (Width::MIN..=Width::MAX).contains(n))
+                    .context("drawing.stroke_width must be an integer from 25 to 300")?;
+                bindings.initial_width = Width(n);
+            }
+            if let Some(name) = settings.keys().next() {
+                bail!("unknown drawing setting {name}");
+            }
         }
+        Ok(bindings)
     }
 
     fn from_table(overrides: toml::Table) -> Result<Self> {
@@ -171,6 +191,7 @@ impl Bindings {
         let keys = defaults["keybindings"]
             .as_table_mut()
             .context("missing built-in keybindings")?;
+        let default_width = !overrides.contains_key("stroke_width");
         let default_copy = !overrides.contains_key("copy");
         let default_exit = !overrides.contains_key("copy_exit");
         keys.extend(overrides);
@@ -195,7 +216,9 @@ impl Bindings {
             used.push((key, ctrl, name));
             Ok(key)
         };
+        // Older configs may use W for a tool or copy. An implicit shortcut yields to those.
         let mut result = Self {
+            initial_width: Width::default(),
             arrow: bind("arrow")?,
             line: bind("line")?,
             rectangle: bind("rectangle")?,
@@ -208,6 +231,11 @@ impl Bindings {
             ctrl_undo: bind("ctrl_undo")?,
             ctrl_redo: bind("ctrl_redo")?,
             region: bind("region")?,
+            stroke_width: if default_width {
+                None
+            } else {
+                Some(bind("stroke_width")?)
+            },
             copy: copy_triggers("copy", &keys.remove("copy").context("missing copy")?)?,
             copy_exit: copy_triggers(
                 "copy_exit",
@@ -220,6 +248,19 @@ impl Bindings {
                 (!ctrl && *trigger == Trigger::Keyboard(key)).then_some(name)
             })
         };
+        if default_width {
+            let key = keys
+                .remove("stroke_width")
+                .and_then(|v| Key::parse(v.as_str()?))
+                .context("invalid built-in stroke width key")?;
+            let trigger = Trigger::Keyboard(key);
+            if owner(&trigger).is_none()
+                && !result.copy.contains(&trigger)
+                && !result.copy_exit.contains(&trigger)
+            {
+                result.stroke_width = Some(key);
+            }
+        }
         if default_copy {
             result
                 .copy
@@ -264,6 +305,20 @@ impl App {
         self.arrow = down(self.bindings.arrow);
         self.rectangle = down(self.bindings.rectangle);
         self.circle = down(self.bindings.ellipse);
+        self.hold_width(self.bindings.stroke_width.is_some_and(down));
+    }
+
+    fn hold_width(&mut self, held: bool) {
+        if held != self.width_held {
+            self.width_held = held;
+            self.width_scroll = 0.;
+            self.notice = (!held).then(|| {
+                (
+                    Instant::now() + Duration::from_millis(800),
+                    Panel::Width(self.annotations.width),
+                )
+            });
+        }
     }
 
     pub fn request_copy(&mut self, trigger: Trigger) {
@@ -284,6 +339,8 @@ impl App {
             self.annotations.redo();
         } else if pressed && self.ctrl && key == b.ctrl_undo {
             self.annotations.undo();
+        } else if Some(key) == b.stroke_width {
+            self.hold_width(pressed);
         } else if key == b.line {
             self.line = pressed;
         } else if key == b.arrow {
@@ -301,7 +358,7 @@ impl App {
                 }
             } else if key == Key::QUESTION && self.shift {
                 self.help = !self.help;
-                self.palette_until = None;
+                self.notice = None;
             } else if key == b.cursor {
                 self.style = self.style.next();
             } else if key == b.undo && !self.ctrl {
@@ -324,7 +381,8 @@ impl App {
             {
                 self.annotations.color = i;
                 if !self.help {
-                    self.palette_until = Some(Instant::now() + Duration::from_millis(1200));
+                    self.notice =
+                        Some((Instant::now() + Duration::from_millis(1200), Panel::Palette));
                 }
             } else {
                 self.request_copy(Trigger::Keyboard(key));
@@ -449,4 +507,36 @@ fn explicit_keys_override_implicit_copy_shortcuts() {
             .unwrap();
     assert_eq!(mouse.copy, [Trigger::Middle { shift: false }]);
     assert_eq!(mouse.copy_exit, [Trigger::Middle { shift: true }]);
+}
+
+#[test]
+fn width_binding_uses_config_and_preserves_existing_w_shortcuts() {
+    let mut app = App {
+        bindings: Bindings::parse(
+            "[keybindings]\nline='W'\nstroke_width='T'\n[drawing]\nstroke_width=175",
+        )
+        .unwrap(),
+        ..Default::default()
+    };
+    assert_eq!(app.bindings.initial_width, Width(175));
+    app.key(17, true);
+    assert!(app.line && !app.width_held);
+    app.restore_tools(&20u32.to_ne_bytes());
+    assert!(!app.line && app.width_held);
+    app.key(20, false);
+    assert!(!app.width_held);
+    for old in ["line='W'", "copy=['W','Y']"] {
+        let b = Bindings::parse(&format!("[keybindings]\n{old}")).unwrap();
+        assert!(b.stroke_width.is_none());
+    }
+    for invalid in [
+        "[drawing]\nstroke_width=24",
+        "[drawing]\nstroke_width=301",
+        "[drawing]\nstroke_width='100'",
+        "[drawing]\nother=100",
+        "[keybindings]\nstroke_width='D'",
+        "[keybindings]\nstroke_width='W'\ncopy='W'",
+    ] {
+        assert!(Bindings::parse(invalid).is_err(), "{invalid}");
+    }
 }

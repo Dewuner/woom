@@ -41,7 +41,10 @@ struct App {
     style: overlay::CursorStyle,
     bindings: bindings::Bindings,
     help: bool,
-    palette_until: Option<Instant>,
+    notice: Option<(Instant, panel::Panel)>,
+    width_held: bool,
+    width_scroll: f64,
+    wheel_steps: Option<i32>,
     camera: view::Camera,
     spotlight: spotlight::Spotlight,
     ctrl: bool,
@@ -147,6 +150,7 @@ fn main() -> Result<()> {
         selection,
         ..Default::default()
     };
+    app.annotations.width = app.bindings.initial_width;
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
@@ -206,13 +210,13 @@ fn main() -> Result<()> {
     let mut last_mask = None;
     let mut last_cursor = app.cursor;
     while !app.quit {
-        // Only the palette has a deadline. Sleep until input or expiry without requesting frames.
-        if let Some(end) = app.palette_until {
+        // Sleep until input or a temporary panel expires, without requesting frames.
+        if let Some((end, _)) = app.notice {
             use rustix::event::{PollFd, PollFlags, poll};
             queue.flush()?;
             let timeout = end.saturating_duration_since(Instant::now()).try_into()?;
             match poll(&mut [PollFd::new(&conn, PollFlags::IN)], Some(&timeout)) {
-                Ok(0) => app.palette_until = None,
+                Ok(0) => app.notice = None,
                 Err(rustix::io::Errno::INTR) => continue,
                 result => {
                     result?;
@@ -444,7 +448,45 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 ButtonState::Released => app.selection.finish((width, height)),
                 _ => (),
             },
-            Event::Button { .. } | Event::Axis { .. } if app.selection.selecting() => {}
+            Event::AxisDiscrete {
+                axis: WEnum::Value(Axis::VerticalScroll),
+                discrete,
+                ..
+            } => {
+                app.wheel_steps = Some(discrete);
+            }
+            Event::Axis {
+                axis: WEnum::Value(Axis::VerticalScroll),
+                value,
+                ..
+            } => {
+                let steps = app.wheel_steps.take();
+                if app.width_held {
+                    // Seat v5 pairs each wheel step count with one continuous axis event.
+                    let steps = steps.unwrap_or_else(|| {
+                        app.width_scroll += value / 10.;
+                        let whole = app.width_scroll.trunc();
+                        app.width_scroll -= whole;
+                        whole as i32
+                    });
+                    app.annotations.width.scroll(steps);
+                } else if !app.selection.selecting() {
+                    if app.ctrl && app.spotlight.enabled() {
+                        app.spotlight.resize(value, (width, height), Instant::now());
+                    } else if !app.annotations.drawing() {
+                        app.camera.scroll(app.cursor, value, Instant::now());
+                    }
+                }
+            }
+            Event::Button {
+                button: BTN_MIDDLE,
+                state: WEnum::Value(ButtonState::Pressed),
+                ..
+            } if app.width_held => {
+                app.annotations.width = app.bindings.initial_width;
+                app.width_scroll = 0.;
+            }
+            Event::Button { .. } if app.selection.selecting() => {}
             Event::Button {
                 button: BTN_MIDDLE,
                 state: WEnum::Value(ButtonState::Pressed),
@@ -456,6 +498,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 ..
             } => match state {
                 ButtonState::Pressed => {
+                    if matches!(app.notice, Some((_, panel::Panel::Width(_)))) {
+                        app.notice = None;
+                    }
                     app.camera.stop();
                     let tool = app.tool();
                     app.annotations
@@ -475,17 +520,6 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 ButtonState::Released => app.camera.release(time, Instant::now()),
                 _ => (),
             },
-            Event::Axis {
-                axis: WEnum::Value(Axis::VerticalScroll),
-                value,
-                ..
-            } => {
-                if app.ctrl && app.spotlight.enabled() {
-                    app.spotlight.resize(value, (width, height), Instant::now());
-                } else if !app.annotations.drawing() {
-                    app.camera.scroll(app.cursor, value, Instant::now());
-                }
-            }
             _ => (),
         }
     }

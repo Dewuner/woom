@@ -27,7 +27,31 @@ pub const COLORS: [[u8; 3]; 6] = [
     [255, 255, 255],
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Width(pub u16);
+
+impl Default for Width {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl Width {
+    pub const MIN: u16 = 25;
+    pub const MAX: u16 = 300;
+
+    pub fn scroll(&mut self, steps: i32) {
+        self.0 = (i64::from(self.0) - 25 * i64::from(steps))
+            .clamp(Self::MIN.into(), Self::MAX.into()) as u16;
+    }
+
+    fn scale(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+}
+
 struct Mark {
+    width: Width,
     color: usize,
     tool: Tool,
     snapped: bool,
@@ -37,6 +61,7 @@ struct Mark {
 #[derive(Default)]
 pub struct Annotations {
     pub color: usize,
+    pub width: Width,
     history: Vec<Mark>,
     undone: Vec<Mark>,
     preview: Option<Mark>,
@@ -51,6 +76,7 @@ impl Annotations {
     pub fn begin(&mut self, tool: Tool, point: Point) {
         self.preview = Some(Mark {
             color: self.color,
+            width: self.width,
             tool,
             snapped: false,
             points: vec![point],
@@ -120,28 +146,30 @@ impl Annotations {
         self.dirty || (view_changed && (!self.history.is_empty() || self.drawing()))
     }
 
-    pub fn paths(&self, view: View, size: (u32, u32)) -> Vec<(usize, Path)> {
+    pub fn paths(&self, view: View, size: (u32, u32)) -> Vec<(usize, Path, Width)> {
         let mut paths = Vec::new();
         let mut builder = PathBuilder::new();
         let mut color = self.color;
+        let mut width = self.width;
         for mark in self
             .history
             .iter()
             .chain(&self.preview)
             .filter(|m| m.visible())
         {
-            // Batch only adjacent colors so crossing strokes stay in drawing order.
-            if mark.color != color {
+            // Batch adjacent strokes with identical styles so crossing strokes stay in drawing order.
+            if mark.color != color || mark.width != width {
                 if let Some(path) = builder.finish() {
-                    paths.push((color, path));
+                    paths.push((color, path, width));
                 }
                 builder = PathBuilder::new();
                 color = mark.color;
+                width = mark.width;
             }
             mark.append(&mut builder, view, size);
         }
         if let Some(path) = builder.finish() {
-            paths.push((color, path));
+            paths.push((color, path, width));
         }
         paths
     }
@@ -157,7 +185,7 @@ impl Annotations {
     ) -> Result<()> {
         self.dirty = false;
         let paths = self.paths(view, size);
-        let Some(bounds) = paths.iter().map(|(_, p)| p.bounds()).reduce(|a, b| {
+        let Some(bounds) = paths.iter().map(|(_, p, _)| p.bounds()).reduce(|a, b| {
             Rect::from_ltrb(
                 a.left().min(b.left()),
                 a.top().min(b.top()),
@@ -172,7 +200,7 @@ impl Annotations {
         // Limit the shared buffer to the visible ink plus the outline.
         let screen = IntRect::from_xywh(0, 0, size.0, size.1).context("invalid drawing area")?;
         let Some(bounds) = bounds
-            .outset(5.0, 5.0)
+            .outset(7.0, 7.0)
             .and_then(|b| b.round_out())
             .and_then(|b| b.intersect(&screen))
         else {
@@ -204,12 +232,15 @@ impl Annotations {
         Ok(())
     }
 
-    pub fn stroke(pixmap: &mut Pixmap, paths: &[(usize, Path)], transform: Transform) {
+    pub fn stroke(pixmap: &mut Pixmap, paths: &[(usize, Path, Width)], transform: Transform) {
         let mut paint = Paint::default();
         // ARGB8888 stores premultiplied BGRA bytes. Supply blue first to tiny-skia.
-        for (color, path) in paths {
+        for (color, path, size) in paths {
+            let ink = 3.0 * size.scale();
+            let outline = ink + 2.5 * size.scale().min(1.0);
             let [red, green, blue] = COLORS[*color];
-            for (width, [b, g, r, a]) in [(5.5, [24, 16, 16, 190]), (3.0, [blue, green, red, 255])]
+            for (width, [b, g, r, a]) in
+                [(outline, [24, 16, 16, 190]), (ink, [blue, green, red, 255])]
             {
                 paint.set_color_rgba8(b, g, r, a);
                 let stroke = Stroke {
@@ -267,7 +298,7 @@ impl Mark {
                 return;
             }
             let (dx, dy) = (x - u, y - v);
-            let scale = (16.0 / dx.hypot(dy)).min(0.45);
+            let scale = (16.0 * self.width.scale().sqrt() / dx.hypot(dy)).min(0.45);
             let (dx, dy) = (dx * scale, dy * scale);
             path.line_to(u + dx - dy * 0.5, v + dy + dx * 0.5);
             path.move_to(u, v);
@@ -361,6 +392,26 @@ mod tests {
         assert_eq!(sample(&ink), COLORS[3]);
         ink.redo();
         assert_eq!(sample(&ink), COLORS[0]);
+    }
+
+    #[test]
+    fn width_is_locked_at_press_and_preserved_by_redo() {
+        let mut ink = Annotations::default();
+        for (y, width) in [(0.25, 25), (0.75, 300)] {
+            ink.width = Width(width);
+            ink.begin(Tool::Line, (0.1, y));
+            ink.width = Width::default();
+            ink.extend((0.9, y));
+            ink.finish();
+        }
+        ink.undo();
+        ink.redo();
+        let paths = ink.paths(View::default(), (100, 100));
+        assert_eq!(paths.len(), 2);
+        let mut raster = Pixmap::new(100, 100).unwrap();
+        Annotations::stroke(&mut raster, &paths, Transform::identity());
+        assert_eq!(raster.pixel(50, 28).unwrap().alpha(), 0);
+        assert_eq!(raster.pixel(50, 78).unwrap().blue(), COLORS[0][0]);
     }
 
     #[test]

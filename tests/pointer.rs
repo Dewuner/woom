@@ -79,7 +79,8 @@ fn virtual_pointer() {
     conn.roundtrip().unwrap();
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
-    if env::var_os("INK").is_some() || env::var_os("REGION").is_some() {
+    let width_test = env::var_os("WIDTH").is_some();
+    if width_test || env::var_os("INK").is_some() || env::var_os("REGION").is_some() {
         let wait_key = |key: u32, count: usize| {
             let suffix = format!(", {key}, 1)");
             for _ in 0..200 {
@@ -119,6 +120,27 @@ fn virtual_pointer() {
             pointer.frame();
             conn.roundtrip().unwrap();
         };
+        if width_test {
+            wait_key(17, 1); // W
+            snapshot("initial.ppm", 100);
+            pointer.axis_discrete(200, Axis::VerticalScroll, -10., -1);
+            pointer.frame();
+            snapshot("up.ppm", 100);
+            middle_click();
+            snapshot("restored.ppm", 100);
+            pointer.axis_discrete(950, Axis::VerticalScroll, -80., -8);
+            pointer.frame();
+            snapshot("thick.ppm", 120);
+            wait_key(34, 1); // F1 after releasing W
+            snapshot("lingering.ppm", 150);
+            snapshot("expired.ppm", 900);
+            wait_key(32, 1); // D
+            draw(&[(140, 240), (500, 240)]);
+            snapshot("stroke.ppm", 140);
+            wait_key(17, 2);
+            snapshot("over-ink.ppm", 100);
+            return;
+        }
         if env::var_os("REGION").is_some() {
             wait_key(31, 1);
             drag(0x110, &[(480, 320), (80, 60)]);

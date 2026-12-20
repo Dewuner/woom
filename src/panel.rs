@@ -1,12 +1,12 @@
 use crate::{
     App, Tool,
-    annotations::COLORS,
+    annotations::{Annotations, COLORS, Width},
     bindings::{Bindings, Key, Trigger},
     overlay::Overlay,
 };
 use anyhow::Result;
 use std::time::Instant;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, IntRect, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,11 +18,18 @@ pub enum Panel {
         locked: bool,
     },
     Palette,
+    Width(Width),
 }
 
 impl App {
     pub fn panel(&self, now: Instant) -> Option<Panel> {
-        if self.help {
+        if self.width_held {
+            Some(Panel::Width(self.annotations.width))
+        } else if let Some((deadline, panel)) = self.notice
+            && now < deadline
+        {
+            Some(panel)
+        } else if self.help {
             Some(Panel::Help {
                 tool: self
                     .annotations
@@ -32,8 +39,6 @@ impl App {
                 spotlight: self.spotlight.enabled(),
                 locked: self.spotlight.is_locked(),
             })
-        } else if self.palette_until.is_some_and(|end| now < end) {
-            Some(Panel::Palette)
         } else {
             None
         }
@@ -60,11 +65,73 @@ fn highlight(image: &mut Pixmap, x: usize, y: usize, width: usize) {
     }
 }
 
+fn width_image(width: Width, color: usize) -> Result<Pixmap> {
+    const TRACK_Y: f32 = 133.;
+    let atlas = Pixmap::decode_png(include_bytes!("../assets/width.png"))?;
+    let height = atlas.height() - 48; // The bottom row holds the percentage digits.
+    let mut image = atlas
+        .clone_rect(IntRect::from_xywh(0, 0, atlas.width(), height).unwrap())
+        .unwrap();
+    for (i, digit) in width.0.to_string().bytes().rev().enumerate() {
+        let left = 28 * i32::from(digit - b'0');
+        let glyph = atlas
+            .clone_rect(IntRect::from_xywh(left, height as i32, 28, 48).unwrap())
+            .unwrap();
+        image.draw_pixmap(
+            485 - 23 * i as i32,
+            174,
+            glyph.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+    let fraction = f32::from(width.0 - Width::MIN) / f32::from(Width::MAX - Width::MIN);
+    let x = 24. + fraction * 240.;
+    let scale = Transform::from_scale(2., 2.);
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(118, 231, 212, 255);
+    let mut bar = PathBuilder::new();
+    bar.move_to(24., TRACK_Y);
+    bar.line_to(x, TRACK_Y);
+    image.stroke_path(
+        &bar.finish().unwrap(),
+        &paint,
+        &Stroke {
+            width: 5.,
+            line_cap: LineCap::Round,
+            ..Default::default()
+        },
+        scale,
+        None,
+    );
+    for (radius, rgb) in [(7., [18, 20, 33]), (5., [118, 231, 212])] {
+        paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+        image.fill_path(
+            &PathBuilder::from_circle(x, TRACK_Y, radius).unwrap(),
+            &paint,
+            FillRule::Winding,
+            scale,
+            None,
+        );
+    }
+    // Convert the panel before drawing the sample with the same BGRA renderer as real ink.
+    for pixel in image.data_mut().as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let mut line = PathBuilder::new();
+    line.move_to(26., 52.);
+    line.line_to(262., 52.);
+    Annotations::stroke(&mut image, &[(color, line.finish().unwrap(), width)], scale);
+    Ok(image)
+}
+
 impl Panel {
     fn image(self, selected: usize, b: &Bindings) -> Result<Pixmap> {
         // Static labels at 2x. Draw live swatches in RGBA before conversion to wl_shm.
         let mut image = Pixmap::decode_png(match self {
             Self::Help { .. } => include_bytes!("../assets/help.png"),
+            Self::Width(width) => return width_image(width, selected),
             Self::Palette => include_bytes!("../assets/palette.png"),
         })?;
         let help = matches!(self, Self::Help { .. });
@@ -97,7 +164,7 @@ impl Panel {
             const MIDDLE: u32 = 58;
             const PLUS: u32 = 59;
             const SLASH: u32 = 60;
-            for (triggers, y) in [(&b.copy, 619), (&b.copy_exit, 644)] {
+            for (triggers, y) in [(&b.copy, 669), (&b.copy_exit, 694)] {
                 let mut right = 304;
                 let mut place = |row, width| {
                     stamp(row, right - width / 2, y, None);
@@ -136,8 +203,8 @@ impl Panel {
                 (b.cursor, 159, false),
                 (b.spotlight, 211, spotlight),
                 (b.lock, 236, locked),
-                (b.ctrl_undo, 517, false),
-                (b.ctrl_redo, 542, false),
+                (b.ctrl_undo, 567, false),
+                (b.ctrl_redo, 592, false),
             ] {
                 cap(key, 304 - key.width() / 2, y, active);
             }
@@ -154,13 +221,29 @@ impl Panel {
                 465,
                 shift && matches!(tool, Tool::Arrow | Tool::Line),
             );
-            cap(b.undo, 184, 517, false);
-            cap(Key::CTRL, 238, 517, false);
-            cap(Key::CTRL, 238, 542, false);
-            cap(b.region, 216, 594, false);
-            cap(Key::ESC, 262, 669, false);
+            if let Some(key) = b.stroke_width {
+                cap(key, 200, 490, false);
+                cap(key, 200, 515, false);
+            }
+            cap(b.undo, 184, 567, false);
+            cap(Key::CTRL, 238, 567, false);
+            cap(Key::CTRL, 238, 592, false);
+            cap(b.region, 216, 644, false);
+            cap(Key::ESC, 262, 719, false);
             for (i, key) in Key::COLORS.into_iter().enumerate() {
-                cap(key, 42 + 48 * i, 748, i == selected);
+                cap(key, 42 + 48 * i, 798, i == selected);
+            }
+            if b.stroke_width.is_none() {
+                // Close the gap when a legacy binding occupies the default width key.
+                let stride = image.width() as usize * 4;
+                image
+                    .data_mut()
+                    .copy_within(2 * 528 * stride.., 2 * 478 * stride);
+                image = image
+                    .clone_rect(
+                        IntRect::from_xywh(0, 0, image.width(), image.height() - 100).unwrap(),
+                    )
+                    .unwrap();
             }
         }
         let y = image.height() as f32 - if help { 94. } else { 86. };
@@ -213,6 +296,7 @@ impl Panel {
         let height = (f64::from(image.height()) * scale).round().max(1.) as u32;
         let (x, y) = match self {
             Self::Help { .. } => (w - width - margin, margin),
+            Self::Width(_) => ((w - width) / 2, (h - height) / 2),
             Self::Palette => ((w - width) / 2, h - height - margin),
         };
         layer.upload(qh, shm, (image.width(), image.height()), image.data())?;
@@ -244,7 +328,7 @@ fn panel_swatches_use_the_same_colors_as_ink() {
         assert!(idle.pixel(2 * x, 2 * y).unwrap().green() < 100);
     }
     for (image, y, x0, step) in [
-        (active, 1438, 84, 96),
+        (active, 1538, 84, 96),
         (Panel::Palette.image(2, &app.bindings).unwrap(), 54, 80, 80),
     ] {
         for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
@@ -307,6 +391,40 @@ fn copy_rows_follow_the_primary_key_and_mouse_gesture() {
             .clone_rect(tiny_skia::IntRect::from_xywh(244, 2 * y - 22, 370, 44).unwrap())
             .unwrap()
     };
-    assert_eq!(row(&mouse, 619), row(&swapped, 644));
-    assert_eq!(row(&mouse, 644), row(&swapped, 619));
+    assert_eq!(row(&mouse, 669), row(&swapped, 694));
+    assert_eq!(row(&mouse, 694), row(&swapped, 669));
+}
+
+#[test]
+fn width_panel_tracks_steps_and_expires_back_to_help() {
+    let mut app = App {
+        help: true,
+        ..Default::default()
+    };
+    app.key(17, true);
+    for (steps, percent) in [(-1, 125), (-20, 300), (1, 275), (30, 25)] {
+        app.annotations.width.scroll(steps);
+        let panel = app.panel(Instant::now()).unwrap();
+        assert!(panel == Panel::Width(Width(percent)));
+        let image = panel.image(0, &app.bindings).unwrap();
+        assert!(image.pixel(240, 104).unwrap().blue() > 100);
+        let midpoint = (Width::MIN + Width::MAX) / 2;
+        assert_eq!(
+            image.pixel(288, 266).unwrap().green() > 150,
+            percent > midpoint
+        );
+    }
+    app.key(17, false);
+    let deadline = app.notice.unwrap().0;
+    assert!(
+        app.panel(deadline - std::time::Duration::from_millis(1)) == Some(Panel::Width(Width(25)))
+    );
+    assert!(matches!(app.panel(deadline), Some(Panel::Help { .. })));
+    app.bindings.stroke_width = None;
+    let legacy = app
+        .panel(deadline)
+        .unwrap()
+        .image(0, &app.bindings)
+        .unwrap();
+    assert_eq!(legacy.height(), 1532);
 }

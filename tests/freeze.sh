@@ -189,8 +189,8 @@ fi
 NOTIFY
 printf '%s\n' '#!/bin/sh' 'test "$*" = "-f -" && cat > swappy.png' > swappy
 chmod +x notify-send swappy
-# Reserve physical Q=16, E=18, R=19, Y=21, U=22, Enter=28, S=31, D=32, F=33, C=46, Slash=53, Space=57, Tab=15.
-keys=(-d 1 -k Escape 1234567890bgj -k Tab qierkyulmnop -k Return hasdf)
+# Reserve physical Q=16, W=17, E=18, R=19, Y=21, U=22, Enter=28, S=31, D=32, F=33, C=46, Slash=53, Space=57, Tab=15.
+keys=(-d 1 -k Escape 1234567890bgj -k Tab qwerkyulmnop -k Return hasdf)
 for i in {1..12}; do keys+=(-k "F$i"); done
 keys+=(-k c)
 for i in {13..18}; do keys+=(-k "F$i"); done
@@ -253,6 +253,39 @@ done
     wl-paste --type image/png | magick png:- -depth 8 copied.ppm
     cmp "$HOME/before-2.ppm" copied.ppm
     echo "PASS: palette expiry, help, Esc, export without controls"
+)
+# Middle-click with W must reset width without copying. Export while the HUD is visible.
+(
+    mkdir width && cd width
+    ln -s ../wayland-1 wayland-1
+    export CURSOR='960, 96'
+    swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
+    bg=$!
+    wtype "${keys[@]}" -s 1100 -P w -s 1100 -p w -k F1 -s 1350 \
+        -P d -s 500 -p d -k e -s 500 -P w -s 400 -k q -s 400 -p w &
+    keyboard=$!
+    sleep 0.4
+    WAYLAND_DEBUG=client timeout 7s "$1" 2>client.log &
+    client=$!
+    sleep 0.35
+    kill "$bg"
+    WIDTH=1 TARGET=2 "$2" --ignored
+    wait "$client"
+    wait "$keyboard"
+    touch dismissed
+    cmp initial.ppm restored.ppm
+    ! cmp -s initial.ppm up.ppm || exit 1
+    cmp thick.ppm lingering.ppm
+    cmp expired.ppm "$HOME/before-2.ppm"
+    [[ $(wc -l < copies.log) == 2 ]]
+    wl-paste --type image/png > final.png
+    cmp first.png final.png # The HUD must not change any exported pixel.
+    magick final.png -depth 8 exported.ppm
+    # Compositor and tiny-skia can round translucent outlines one channel level apart.
+    [[ $(magick stroke.ppm exported.ppm -compose Difference -composite -format '%[fx:maxima<=1/255]' info:) == 1 ]]
+    [[ $(magick exported.ppm -format '%[fx:p{320,243}.r-p{320,243}.g>0.5]' info:) == 1 ]]
+    check_light over-ink.ppm expired.ppm 320 225 5 42
+    echo "PASS: width scroll, middle reset, expiry, thick stroke and export without HUD"
 )
 for target in 1 2; do
     mkdir "region-$target"
