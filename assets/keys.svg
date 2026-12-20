@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="1276" font-family="Iosevka" font-size="16" font-weight="500" fill="#76E7D4" text-anchor="middle">
+  <!-- 56 × 22 per key, indexed by Linux evdev code. -->
+  <defs>
+    <rect id="w24" x="16" y="-10" width="24" height="20" rx="5" fill="#292E44" stroke="#535975"/>
+    <rect id="w36" x="10" y="-10" width="36" height="20" rx="5" fill="#292E44" stroke="#535975"/>
+    <rect id="w44" x="6" y="-10" width="44" height="20" rx="5" fill="#292E44" stroke="#535975"/>
+    <rect id="w52" x="2" y="-10" width="52" height="20" rx="5" fill="#292E44" stroke="#535975"/>
+  </defs>
+  <g transform="translate(0 33)"><use href="#w36"/><text x="28" y="5">Esc</text></g>
+  <g transform="translate(0 55)"><use href="#w24"/><text x="28" y="5">1</text></g>
+  <g transform="translate(0 77)"><use href="#w24"/><text x="28" y="5">2</text></g>
+  <g transform="translate(0 99)"><use href="#w24"/><text x="28" y="5">3</text></g>
+  <g transform="translate(0 121)"><use href="#w24"/><text x="28" y="5">4</text></g>
+  <g transform="translate(0 143)"><use href="#w24"/><text x="28" y="5">5</text></g>
+  <g transform="translate(0 165)"><use href="#w24"/><text x="28" y="5">6</text></g>
+  <g transform="translate(0 187)"><use href="#w24"/><text x="28" y="5">7</text></g>
+  <g transform="translate(0 209)"><use href="#w24"/><text x="28" y="5">8</text></g>
+  <g transform="translate(0 231)"><use href="#w24"/><text x="28" y="5">9</text></g>
+  <g transform="translate(0 253)"><use href="#w24"/><text x="28" y="5">0</text></g>
+  <g transform="translate(0 341)"><use href="#w36"/><text x="28" y="5">Tab</text></g>
+  <g transform="translate(0 363)"><use href="#w24"/><text x="28" y="5">Q</text></g>
+  <g transform="translate(0 385)"><use href="#w24"/><text x="28" y="5">W</text></g>
+  <g transform="translate(0 407)"><use href="#w24"/><text x="28" y="5">E</text></g>
+  <g transform="translate(0 429)"><use href="#w24"/><text x="28" y="5">R</text></g>
+  <g transform="translate(0 451)"><use href="#w24"/><text x="28" y="5">T</text></g>
+  <g transform="translate(0 473)"><use href="#w24"/><text x="28" y="5">Y</text></g>
+  <g transform="translate(0 495)"><use href="#w24"/><text x="28" y="5">U</text></g>
+  <g transform="translate(0 517)"><use href="#w24"/><text x="28" y="5">I</text></g>
+  <g transform="translate(0 539)"><use href="#w24"/><text x="28" y="5">O</text></g>
+  <g transform="translate(0 561)"><use href="#w24"/><text x="28" y="5">P</text></g>
+  <g transform="translate(0 627)"><use href="#w52"/><text x="28" y="5">Enter</text></g>
+  <g transform="translate(0 649)"><use href="#w44"/><text x="28" y="5">Ctrl</text></g>
+  <g transform="translate(0 671)"><use href="#w24"/><text x="28" y="5">A</text></g>
+  <g transform="translate(0 693)"><use href="#w24"/><text x="28" y="5">S</text></g>
+  <g transform="translate(0 715)"><use href="#w24"/><text x="28" y="5">D</text></g>
+  <g transform="translate(0 737)"><use href="#w24"/><text x="28" y="5">F</text></g>
+  <g transform="translate(0 759)"><use href="#w24"/><text x="28" y="5">G</text></g>
+  <g transform="translate(0 781)"><use href="#w24"/><text x="28" y="5">H</text></g>
+  <g transform="translate(0 803)"><use href="#w24"/><text x="28" y="5">J</text></g>
+  <g transform="translate(0 825)"><use href="#w24"/><text x="28" y="5">K</text></g>
+  <g transform="translate(0 847)"><use href="#w24"/><text x="28" y="5">L</text></g>
+  <g transform="translate(0 935)"><use href="#w52"/><text x="28" y="5">Shift</text></g>
+  <g transform="translate(0 979)"><use href="#w24"/><text x="28" y="5">Z</text></g>
+  <g transform="translate(0 1001)"><use href="#w24"/><text x="28" y="5">X</text></g>
+  <g transform="translate(0 1023)"><use href="#w24"/><text x="28" y="5">C</text></g>
+  <g transform="translate(0 1045)"><use href="#w24"/><text x="28" y="5">V</text></g>
+  <g transform="translate(0 1067)"><use href="#w24"/><text x="28" y="5">B</text></g>
+  <g transform="translate(0 1089)"><use href="#w24"/><text x="28" y="5">N</text></g>
+  <g transform="translate(0 1111)"><use href="#w24"/><text x="28" y="5">M</text></g>
+  <g transform="translate(0 1177)"><use href="#w24"/><text x="28" y="5">?</text></g>
+  <g transform="translate(0 1265)"><use href="#w52"/><text x="28" y="5">Space</text></g>
+</svg>

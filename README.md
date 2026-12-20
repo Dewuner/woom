@@ -26,6 +26,8 @@ woom
 | 截图标注 | 运行 `woom --region`，左键框选，松手后标注 | `Enter` 复制并退出 |
 | 演示中途截图 | 按 `S` 框选，或直接复制当前整屏视图 | `y` 复制后继续，`Enter` 复制后退出 |
 
+按 `?` 查看当前快捷键。想改键时，先运行 `woom --init-config` 生成[带注释的配置文件](#自定义快捷键)。
+
 复制 PNG 需要 `wl-clipboard` 提供的 `wl-copy`。只用放大镜和标注时可以跳过这个依赖。
 
 <details>
@@ -120,6 +122,38 @@ hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd(woom .. " --region"))
 - 在 OBS 里使用 PipeWire 整屏采集，选中要演示的显示器并开启鼠标光标采集。先试录几秒，确认回放中能看见十字光标、聚光灯和标注。
 
 </details>
+
+## 自定义快捷键
+
+从 v0.5.0 起，可在终端运行 `woom --init-config` 创建[带注释的默认配置](assets/config.example.toml)。命令会显示文件路径，已有文件不会被覆盖。直接启动 Woom 不会创建配置文件。
+
+默认路径为 `~/.config/woom/config.toml`。设置了绝对路径的 `XDG_CONFIG_HOME` 时，使用 `$XDG_CONFIG_HOME/woom/config.toml`。
+
+| 命令 | 用途 |
+|---|---|
+| `woom --help` 或 `woom -h` | 查看用法和配置文件路径 |
+| `woom --version` 或 `woom -V` | 确认当前运行的版本 |
+| `woom --print-config` | 在终端查看完整默认配置，不写文件 |
+
+例如，把直线改到 E，箭头改到 Q。在生成的文件中修改已有的两行即可，避免重复添加 `[keybindings]`。也可以自行创建一个只包含以下内容的文件。
+
+```toml
+[keybindings]
+line = "E"
+arrow = "Q"
+```
+
+下次启动 Woom 后按 `?` 就能看到新键帽。按住 `E` 拖动右键画直线，`Shift` 吸附照常生效。启动 Woom 的桌面快捷键仍由 Hyprland 管理。
+
+| 配置项及默认值 | 可用键名 |
+|---|---|
+| `arrow=A`、`line=D`、`rectangle=R`、`ellipse=C`、`region=S`、`undo=U` | A–Z、0、7、8、9 |
+| `ctrl_undo=Z`、`ctrl_redo=R` | 同上，只填写 Ctrl 后的键 |
+| `spotlight=F`、`lock=Space`、`cursor=Tab`、`reset=0`、`copy=Y`、`copy_exit=Enter` | 同上，另可用 Tab、Space、Enter |
+
+键名要加引号，不区分大小写，按美式键盘物理位置识别。正圆跟随 `Shift` 加椭圆键。`Esc`、`?`、选色键 `1–6` 和鼠标操作固定。普通键之间、两个 Ctrl 组合之间各自不能重复。可以同时交换两个绑定。
+
+没有配置文件时使用默认键位。文件读取失败、语法错误、未知配置项或按键冲突时，Woom 会在终端提示原因，本次启动全部使用默认键位。
 
 ## 开发与测试
 

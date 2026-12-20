@@ -134,7 +134,7 @@ fn virtual_pointer() {
             wait_key(46, 2);
             draw(&[(280, 140), (350, 170)]);
             snapshot("circle.ppm", 110);
-            wait_key(32, 1);
+            wait_key(if target == "1" { 32 } else { 18 }, 1);
             move_to(offset + 100, 240);
             pointer.button(200, 0x111, ButtonState::Pressed);
             pointer.frame();

@@ -9,21 +9,12 @@
       <path d="M9.3-1V-9Q15-8 15-2V-1Z"/>
       <text x="24" y="5">Drag</text>
     </g>
-    <rect id="key" x="-12" y="-10" width="24" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <g id="shift">
-      <rect x="-26" y="-10" width="52" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-      <text y="5" text-anchor="middle" fill="#76E7D4">Shift</text>
-    </g>
   </defs>
   <rect x="1" y="1" width="322" height="764" rx="17" fill="#121421" fill-opacity=".96" stroke="#51516C" stroke-width="1.5"/>
   <image x="16" y="11" width="32" height="32" href="icons/hicolor/scalable/apps/woom.svg"/>
   <text x="55" y="34" font-weight="bold" font-size="22">Woom</text>
   <text x="133" y="32" fill="#B9BDDA">Close help</text>
-    <rect x="268" y="17" width="36" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="286" y="32" fill="#76E7D4" text-anchor="middle">Esc</text>
     <text x="258" y="32" text-anchor="middle" fill="#ABB2CC">/</text>
-    <use href="#key" x="236" y="27"/>
-    <text x="236" y="32" fill="#76E7D4" text-anchor="middle">?</text>
   <text x="20" y="65" font-size="15" font-weight="bold" fill="#C5A3FF">VIEW</text>
   <path d="M64 60H304" stroke="#39394F"/>
     <text x="20" y="89">Zoom</text>
@@ -31,24 +22,14 @@
     <text x="20" y="114">Pan</text>
     <g transform="translate(248 109)" fill="#76E7D4"><use href="#mouse"/><path d="M7.7-1V-9Q2-8 2-2V-1Z"/><text x="24" y="5">Drag</text></g>
     <text x="20" y="139">Reset view</text>
-    <use href="#key" x="292" y="134"/>
-    <text x="292" y="139" fill="#76E7D4" text-anchor="middle">0</text>
     <text x="20" y="164">Cycle cursor</text>
-    <rect x="268" y="149" width="36" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="286" y="164" fill="#76E7D4" text-anchor="middle">Tab</text>
   <text x="20" y="192" font-size="15" font-weight="bold" fill="#C5A3FF">SPOTLIGHT</text>
   <path d="M104 187H304" stroke="#39394F"/>
     <text x="20" y="216">Toggle spotlight</text>
-    <use href="#key" x="292" y="211"/>
-    <text x="292" y="216" fill="#76E7D4" text-anchor="middle">F</text>
     <text x="20" y="241">Lock / unlock position</text>
-    <rect x="252" y="226" width="52" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="278" y="241" fill="#76E7D4" text-anchor="middle">Space</text>
     <text x="20" y="266">Adjust radius</text>
     <g transform="translate(232 261)" fill="#76E7D4"><use href="#mouse"/><rect x="6.5" y="-8" width="4" height="7" rx="2"/><text x="24" y="5">Scroll</text></g>
     <text x="222" y="266" text-anchor="middle" fill="#ABB2CC">+</text>
-    <rect x="168" y="251" width="44" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="190" y="266" fill="#76E7D4" text-anchor="middle">Ctrl</text>
   <text x="20" y="294" font-size="15" font-weight="bold" fill="#C5A3FF">DRAW</text>
   <path d="M64 289H304" stroke="#39394F"/>
     <path transform="translate(20 304)" d="M2 15Q4 2 7 10T17 3" fill="none" stroke="#B9BDDA" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
@@ -58,82 +39,40 @@
     <text x="49" y="343">Arrow</text>
     <use href="#drag" x="248" y="338"/>
     <text x="238" y="343" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#key" x="216" y="338"/>
-    <text x="216" y="343" fill="#76E7D4" text-anchor="middle">A</text>
     <path transform="translate(20 354)" d="M2 15L16 3" fill="none" stroke="#B9BDDA" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
     <text x="49" y="368">Line</text>
     <use href="#drag" x="248" y="363"/>
     <text x="238" y="368" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#key" x="216" y="363"/>
-    <text x="216" y="368" fill="#76E7D4" text-anchor="middle">D</text>
     <path transform="translate(20 379)" d="M1 3H17V15H1Z" fill="none" stroke="#B9BDDA" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
     <text x="49" y="393">Rectangle</text>
     <use href="#drag" x="248" y="388"/>
     <text x="238" y="393" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#key" x="216" y="388"/>
-    <text x="216" y="393" fill="#76E7D4" text-anchor="middle">R</text>
     <path transform="translate(20 404)" d="M1 9a8 5 0 1 0 16 0a8 5 0 1 0 -16 0" fill="none" stroke="#B9BDDA" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
     <text x="49" y="418">Ellipse</text>
     <use href="#drag" x="248" y="413"/>
     <text x="238" y="418" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#key" x="216" y="413"/>
-    <text x="216" y="418" fill="#76E7D4" text-anchor="middle">C</text>
     <path transform="translate(20 429)" d="M2 9a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" fill="none" stroke="#B9BDDA" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"/>
     <text x="49" y="443">Circle</text>
     <use href="#drag" x="248" y="438"/>
     <text x="238" y="443" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#key" x="216" y="438"/>
-    <text x="216" y="443" fill="#76E7D4" text-anchor="middle">C</text>
     <text x="194" y="443" text-anchor="middle" fill="#ABB2CC">+</text>
-    <use href="#shift" x="158" y="438"/>
-    <use href="#shift" x="46" y="465"/>
   <text x="83" y="470" font-size="15" fill="#B9BDDA">Lines &amp; arrows in 45° steps</text>
   <text x="20" y="498" font-size="15" font-weight="bold" fill="#C5A3FF">EDIT</text>
   <path d="M64 493H304" stroke="#39394F"/>
     <text x="20" y="522">Undo</text>
-    <use href="#key" x="292" y="517"/>
-    <text x="292" y="522" fill="#76E7D4" text-anchor="middle">Z</text>
     <text x="270" y="522" text-anchor="middle" fill="#ABB2CC">+</text>
-    <rect x="216" y="507" width="44" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="238" y="522" fill="#76E7D4" text-anchor="middle">Ctrl</text>
     <text x="206" y="522" text-anchor="middle" fill="#ABB2CC">/</text>
-    <use href="#key" x="184" y="517"/>
-    <text x="184" y="522" fill="#76E7D4" text-anchor="middle">U</text>
     <text x="20" y="547">Redo</text>
-    <use href="#key" x="292" y="542"/>
-    <text x="292" y="547" fill="#76E7D4" text-anchor="middle">R</text>
     <text x="270" y="547" text-anchor="middle" fill="#ABB2CC">+</text>
-    <rect x="216" y="532" width="44" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="238" y="547" fill="#76E7D4" text-anchor="middle">Ctrl</text>
   <text x="20" y="575" font-size="15" font-weight="bold" fill="#C5A3FF">CAPTURE</text>
   <path d="M88 570H304" stroke="#39394F"/>
     <text x="20" y="599">Select region</text>
     <g transform="translate(248 594)" fill="#76E7D4"><use href="#mouse"/><path d="M7.7-1V-9Q2-8 2-2V-1Z"/><text x="24" y="5">Drag</text></g>
     <text x="238" y="599" text-anchor="middle" fill="#ABB2CC">→</text>
-    <use href="#key" x="216" y="594"/>
-    <text x="216" y="599" fill="#76E7D4" text-anchor="middle">S</text>
     <text x="20" y="624">Copy and keep editing</text>
-    <use href="#key" x="292" y="619"/>
-    <text x="292" y="624" fill="#76E7D4" text-anchor="middle">Y</text>
     <text x="20" y="649">Copy and exit</text>
-    <rect x="252" y="634" width="52" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="278" y="649" fill="#76E7D4" text-anchor="middle">Enter</text>
     <text x="20" y="674">Exit Woom</text>
     <text x="290" y="674" text-anchor="middle" fill="#ABB2CC">×2</text>
-    <rect x="244" y="659" width="36" height="20" rx="5" fill="#292E44" stroke="#535975"/>
-    <text x="262" y="674" fill="#76E7D4" text-anchor="middle">Esc</text>
   <text x="20" y="697" font-size="15" font-weight="bold" fill="#C5A3FF">COLORS</text>
   <path d="M80 692H304" stroke="#39394F"/>
-    <use href="#key" x="42" y="748"/>
-    <text x="42" y="753" fill="#76E7D4" text-anchor="middle">1</text>
-    <use href="#key" x="90" y="748"/>
-    <text x="90" y="753" fill="#76E7D4" text-anchor="middle">2</text>
-    <use href="#key" x="138" y="748"/>
-    <text x="138" y="753" fill="#76E7D4" text-anchor="middle">3</text>
-    <use href="#key" x="186" y="748"/>
-    <text x="186" y="753" fill="#76E7D4" text-anchor="middle">4</text>
-    <use href="#key" x="234" y="748"/>
-    <text x="234" y="753" fill="#76E7D4" text-anchor="middle">5</text>
-    <use href="#key" x="282" y="748"/>
-    <text x="282" y="753" fill="#76E7D4" text-anchor="middle">6</text>
 </svg>

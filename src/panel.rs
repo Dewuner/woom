@@ -1,4 +1,9 @@
-use crate::{App, Tool, annotations::COLORS, overlay::Overlay};
+use crate::{
+    App, Tool,
+    annotations::COLORS,
+    bindings::{Bindings, Key},
+    overlay::Overlay,
+};
 use anyhow::Result;
 use std::time::Instant;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
@@ -7,6 +12,7 @@ use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Panel {
     Help {
+        bindings: Bindings,
         tool: Tool,
         shift: bool,
         spotlight: bool,
@@ -19,6 +25,7 @@ impl App {
     pub fn panel(&self, now: Instant) -> Option<Panel> {
         if self.help {
             Some(Panel::Help {
+                bindings: self.bindings,
                 tool: self
                     .annotations
                     .preview_tool()
@@ -64,35 +71,66 @@ impl Panel {
         })?;
         let help = matches!(self, Self::Help { .. });
         if let Self::Help {
+            bindings: b,
             tool,
             shift,
             spotlight,
             locked,
         } = self
         {
-            // Keycap centers and widths in help.svg logical pixels.
-            let mut key = |x, y, w| highlight(&mut image, x, y, w);
-            match tool {
-                Tool::Pen => (),
-                Tool::Arrow => key(216, 338, 24),
-                Tool::Line => key(216, 363, 24),
-                Tool::Rectangle => key(216, 388, 24),
-                Tool::Ellipse => key(216, 413, 24),
-                Tool::Circle => {
-                    key(158, 438, 52);
-                    key(216, 438, 24);
+            let atlas = Pixmap::decode_png(include_bytes!("../assets/keys.png"))?;
+            // Each 56 × 22 logical cell contains a centered keycap at 2x.
+            let mut cap = |key: Key, x: usize, y: usize, active: bool| {
+                let start = key.code() as usize * 112 * 44 * 4;
+                let sprite =
+                    tiny_skia::PixmapRef::from_bytes(&atlas.data()[start..], 112, 44).unwrap();
+                image.draw_pixmap(
+                    2 * x as i32 - 56,
+                    2 * y as i32 - 22,
+                    sprite,
+                    &Default::default(),
+                    Transform::identity(),
+                    None,
+                );
+                if active {
+                    highlight(&mut image, x, y, key.width());
                 }
+            };
+            cap(Key::QUESTION, 236, 27, false);
+            cap(Key::ESC, 286, 27, false);
+            for (key, y, active) in [
+                (b.reset, 134, false),
+                (b.cursor, 159, false),
+                (b.spotlight, 211, spotlight),
+                (b.lock, 236, locked),
+                (b.ctrl_undo, 517, false),
+                (b.ctrl_redo, 542, false),
+                (b.copy, 619, false),
+                (b.copy_exit, 644, false),
+            ] {
+                cap(key, 304 - key.width() / 2, y, active);
             }
-            if shift && matches!(tool, Tool::Arrow | Tool::Line) {
-                key(46, 465, 52);
+            cap(Key::CTRL, 190, 261, false);
+            cap(b.arrow, 216, 338, tool == Tool::Arrow);
+            cap(b.line, 216, 363, tool == Tool::Line);
+            cap(b.rectangle, 216, 388, tool == Tool::Rectangle);
+            cap(b.ellipse, 216, 413, tool == Tool::Ellipse);
+            cap(b.ellipse, 216, 438, tool == Tool::Circle);
+            cap(Key::SHIFT, 158, 438, tool == Tool::Circle);
+            cap(
+                Key::SHIFT,
+                46,
+                465,
+                shift && matches!(tool, Tool::Arrow | Tool::Line),
+            );
+            cap(b.undo, 184, 517, false);
+            cap(Key::CTRL, 238, 517, false);
+            cap(Key::CTRL, 238, 542, false);
+            cap(b.region, 216, 594, false);
+            cap(Key::ESC, 262, 669, false);
+            for (i, key) in Key::COLORS.into_iter().enumerate() {
+                cap(key, 42 + 48 * i, 748, i == selected);
             }
-            if spotlight {
-                key(292, 211, 24);
-            }
-            if locked {
-                key(278, 236, 52);
-            }
-            key(42 + 48 * selected, 748, 24);
         }
         let y = image.height() as f32 - if help { 94. } else { 86. };
         let mut paint = Paint::default();
@@ -180,4 +218,27 @@ fn panel_swatches_use_the_same_colors_as_ink() {
             assert_eq!(image.pixel(x + 29, y).unwrap().green() > 200, i == 2);
         }
     }
+}
+
+#[test]
+fn swapping_line_and_arrow_swaps_the_highlighted_glyph() {
+    let mut app = App {
+        help: true,
+        ..Default::default()
+    };
+    let render = |app: &App| app.panel(Instant::now()).unwrap().image(0).unwrap();
+    app.key(30, true);
+    let before = render(&app);
+    app.key(30, false);
+    std::mem::swap(&mut app.bindings.line, &mut app.bindings.arrow);
+    app.key(30, true);
+    let after = render(&app);
+    let cap = |image: &Pixmap, y| {
+        image
+            .clone_rect(tiny_skia::IntRect::from_xywh(408, 2 * y - 20, 48, 40).unwrap())
+            .unwrap()
+    };
+    assert_ne!(cap(&before, 338), cap(&before, 363));
+    assert_eq!(cap(&before, 338), cap(&after, 363));
+    assert_eq!(cap(&before, 363), cap(&after, 338));
 }

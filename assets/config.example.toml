@@ -1,0 +1,29 @@
+# Woom reads this file at startup. Press ? to see your active shortcuts.
+# Change a value below, save, then reopen Woom. Omitted keys use defaults.
+# Example: change line to "E" and arrow to "Q".
+# Use A-Z, 0, 7, 8 or 9 (physical US layout, case-insensitive).
+# Esc, Shift+/, colors 1-6 and mouse gestures are fixed.
+
+[keybindings]
+
+# Drawing: hold the key and drag with the right mouse button.
+arrow = "A"
+line = "D"       # Shift snaps lines and arrows to 45-degree steps
+rectangle = "R"
+ellipse = "C"    # Shift draws a circle
+
+# Editing: for ctrl_* enter only the key pressed with Ctrl.
+undo = "U"
+ctrl_undo = "Z"
+ctrl_redo = "R"
+
+# Press this key, then drag with the left mouse button.
+region = "S"
+
+# The following actions also accept Tab, Space and Enter.
+reset = "0"         # Reset the view
+cursor = "Tab"      # Cycle cursor style
+spotlight = "F"     # Toggle the spotlight
+lock = "Space"      # Lock or unlock its position
+copy = "Y"          # Copy and keep editing
+copy_exit = "Enter" # Copy and exit

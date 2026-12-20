@@ -1,4 +1,5 @@
 mod annotations;
+mod bindings;
 mod capture;
 mod export;
 mod output;
@@ -8,7 +9,7 @@ mod selection;
 mod spotlight;
 mod view;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use annotations::{Annotations, Tool};
 use anyhow::{Context, Result, ensure};
@@ -38,6 +39,7 @@ struct App {
     crosshair: Option<overlay::Crosshair>,
     cursor: (f64, f64),
     style: overlay::CursorStyle,
+    bindings: bindings::Bindings,
     help: bool,
     palette_until: Option<Instant>,
     camera: view::Camera,
@@ -78,16 +80,49 @@ enum CopyAction {
     Exit,
 }
 
+const USAGE: &str = "Usage: woom [OPTION]
+
+  (no option)     Freeze the screen under the pointer
+  --region        Start with a region selection
+  --init-config   Create an editable example without overwriting existing files
+  --print-config  Print the default configuration to stdout
+  -h, --help      Show this help
+  -V, --version   Show the installed version
+
+Press ? in Woom to see your active shortcuts.";
+
 fn main() -> Result<()> {
-    let mut app = App::default();
     let mut args = std::env::args_os().skip(1);
-    if let Some(arg) = args.next() {
-        ensure!(
-            arg == "--region" && args.next().is_none(),
-            "usage: woom [--region]"
-        );
-        app.selection = Selection::Waiting;
-    }
+    let selection = if let Some(arg) = args.next() {
+        ensure!(args.next().is_none(), "{USAGE}");
+        match arg.to_str() {
+            Some("--region") => Selection::Waiting,
+            Some("--init-config") => return bindings::init_config(),
+            Some("--print-config") => {
+                use std::io::Write;
+                return Ok(std::io::stdout().write_all(bindings::EXAMPLE.as_bytes())?);
+            }
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                if let Some(path) = bindings::config_path() {
+                    println!("Config: {}", path.display());
+                }
+                return Ok(());
+            }
+            Some("-V" | "--version") => {
+                println!("woom {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            _ => anyhow::bail!("Unknown option {arg:?}\n{USAGE}"),
+        }
+    } else {
+        Selection::Full
+    };
+    let mut app = App {
+        bindings: bindings::Bindings::load(),
+        selection,
+        ..Default::default()
+    };
     let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
     let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
     let qh = queue.handle();
@@ -433,23 +468,6 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        const KEY_ESC: u32 = 1;
-        const KEY_1: u32 = 2;
-        const KEY_6: u32 = 7;
-        const KEY_0: u32 = 11;
-        const KEY_TAB: u32 = 15;
-        const KEY_R: u32 = 19;
-        const KEY_Y: u32 = 21;
-        const KEY_U: u32 = 22;
-        const KEY_ENTER: u32 = 28;
-        const KEY_A: u32 = 30;
-        const KEY_S: u32 = 31;
-        const KEY_D: u32 = 32;
-        const KEY_F: u32 = 33;
-        const KEY_Z: u32 = 44;
-        const KEY_C: u32 = 46;
-        const KEY_SLASH: u32 = 53;
-        const KEY_SPACE: u32 = 57;
         // shortcut: standard XKB Control bit, resolve by name for custom modifier maps.
         const CONTROL: u32 = 1 << 2;
         match event {
@@ -469,58 +487,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
                 state: WEnum::Value(state),
                 ..
             } => {
-                let pressed = state == wl_keyboard::KeyState::Pressed;
-                match key {
-                    KEY_1..=KEY_6 if pressed && !app.ctrl && !app.shift => {
-                        app.annotations.color = (key - KEY_1) as usize;
-                        if !app.help {
-                            app.palette_until = Some(Instant::now() + Duration::from_millis(1200));
-                        }
-                    }
-                    KEY_TAB if pressed => app.style = app.style.next(),
-                    KEY_SLASH if pressed && app.shift => {
-                        app.help = !app.help;
-                        app.palette_until = None;
-                    }
-                    KEY_ESC if pressed && app.help => app.help = false,
-                    KEY_D => app.line = pressed,
-                    KEY_A => app.arrow = pressed,
-                    KEY_C => app.circle = pressed,
-                    KEY_R if pressed && app.ctrl => app.annotations.redo(),
-                    KEY_R => app.rectangle = pressed,
-                    KEY_U if pressed && !app.ctrl => app.annotations.undo(),
-                    KEY_Z if pressed && app.ctrl => app.annotations.undo(),
-                    KEY_F if pressed => app.spotlight.toggle(Instant::now()),
-                    KEY_SPACE if pressed => app.spotlight.toggle_lock(app.cursor),
-                    KEY_S if pressed && !app.ctrl => {
-                        app.camera.stop();
-                        app.annotations.cancel();
-                        app.copy = None;
-                        app.selection = Selection::Waiting;
-                    }
-                    KEY_Y | KEY_ENTER if pressed && !app.ctrl && !app.selection.selecting() => {
-                        app.copy = Some(if key == KEY_Y {
-                            CopyAction::Stay
-                        } else {
-                            CopyAction::Exit
-                        });
-                    }
-                    KEY_0 if pressed => {
-                        app.annotations.cancel();
-                        app.camera = view::Camera::default();
-                    }
-                    KEY_ESC if pressed => app.quit = true,
-                    _ => (),
-                }
+                app.key(key, state == wl_keyboard::KeyState::Pressed);
             }
             wl_keyboard::Event::Leave { .. } => app.focus_lost = true,
             wl_keyboard::Event::Enter { keys, .. } => {
                 app.focus_lost = false;
-                let (held, _) = keys.as_chunks::<4>();
-                app.line = held.contains(&KEY_D.to_ne_bytes());
-                app.arrow = held.contains(&KEY_A.to_ne_bytes());
-                app.rectangle = held.contains(&KEY_R.to_ne_bytes());
-                app.circle = held.contains(&KEY_C.to_ne_bytes());
+                app.restore_tools(&keys);
             }
             _ => (),
         }

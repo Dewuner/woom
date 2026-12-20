@@ -51,9 +51,14 @@
 
 [panel.rs](../src/panel.rs) 复用一个无输入区域的同步子表面，叠在选区上方。Shift 加物理斜杠键切换右侧帮助。数字键选色时在当前面板标出颜色，没有打开帮助时在底部短暂显示色板。等待 1.2 秒超时期间用 rustix 的 poll 等待 Wayland 事件，避免静止时持续请求动画帧。导出流程不读取这些子表面。
 
-静态文字、键帽和鼠标图标以两倍尺寸嵌入，运行时绘制色标，并根据当前工具、角度吸附和聚光灯状态切换对应键帽的前景与背景色。调整 help.svg 的键帽位置时同步更新 panel.rs 的高亮坐标。运行时不依赖系统字体。修改 SVG 后，在项目根目录使用 librsvg 和 Iosevka（Medium 和 Bold） 重新生成对应 PNG。
+命令行一次接受一个选项。帮助、版本和配置命令在连接 Wayland 之前返回，只有 `--init-config` 写入配置，通过 `File::create_new` 避免覆盖已有文件。内置默认值、`--print-config` 和初始化命令共用[同一份 TOML 模板](../assets/config.example.toml)。
+
+[bindings.rs](../src/bindings.rs) 在启动时用 toml 读取可选的 `[keybindings]`，将键名转换为 Linux evdev 键码。按下、释放、焦点恢复和面板共享同一组绑定。Ctrl 组合先于普通键处理，释放工具键时不依赖当前修饰键。只接受图集支持且能放入对应行的按键。配置无效时在标准错误中报告原因，整组回退到内置绑定。
+
+帮助面板的静态文字和鼠标图标保留在 help.svg。keys.svg 每行一个 56 × 22 逻辑像素的键帽，行号从 0 开始，对应 evdev 键码。两张图片以两倍尺寸嵌入，panel.rs 按绑定组合键帽、绘制色标和高亮。添加功能行时仍需安排文字和键帽坐标。运行时不依赖系统字体。修改 SVG 后，在项目根目录使用 librsvg 和 Iosevka（Medium 和 Bold） 重新生成对应 PNG。
 
 ```sh
+rsvg-convert -z 2 assets/keys.svg -o assets/keys.png
 rsvg-convert -z 2 assets/help.svg -o assets/help.png
 rsvg-convert -z 2 assets/palette.svg -o assets/palette.png
 ```
