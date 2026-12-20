@@ -9,7 +9,7 @@ mod selection;
 mod spotlight;
 mod view;
 
-use std::time::Instant;
+use std::{io::IsTerminal, time::Instant};
 
 use annotations::{Annotations, Tool};
 use anyhow::{Context, Result, ensure};
@@ -80,21 +80,45 @@ enum CopyAction {
     Exit,
 }
 
-const USAGE: &str = "Usage: woom [OPTION]
+fn usage(terminal: bool) -> String {
+    let color = terminal
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("TERM").is_none_or(|v| v != "dumb");
+    let (heading, flag, accent, reset) = if color {
+        ("\x1b[1;36m", "\x1b[32m", "\x1b[33m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+    let mut help = format!(
+        "{heading}Usage:{reset} {flag}woom{reset} [OPTION]
+  Freeze the screen under the pointer.
 
-  (no option)     Freeze the screen under the pointer
-  --region        Start with a region selection
-  --init-config   Create an editable example without overwriting existing files
-  --print-config  Print the default configuration to stdout
-  -h, --help      Show this help
-  -V, --version   Show the installed version
+{heading}Options:{reset}
+      {flag}--region{reset}        Start with a region selection
+      {flag}--init-config{reset}   Create a config file without overwriting existing edits
+      {flag}--print-config{reset}  Print the default configuration
+  {flag}-h, --help{reset}          Show this help
+  {flag}-V, --version{reset}       Show the installed version
 
-Press ? in Woom to see your active shortcuts.";
+Press {accent}?{reset} in Woom to see your active shortcuts."
+    );
+    if let Some(path) = bindings::config_path() {
+        help.push_str(&format!(
+            "\n{heading}Config:{reset} {accent}{}{reset}",
+            path.display()
+        ));
+    }
+    help
+}
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let selection = if let Some(arg) = args.next() {
-        ensure!(args.next().is_none(), "{USAGE}");
+        ensure!(
+            args.next().is_none(),
+            "{}",
+            usage(std::io::stderr().is_terminal())
+        );
         match arg.to_str() {
             Some("--region") => Selection::Waiting,
             Some("--init-config") => return bindings::init_config(),
@@ -103,17 +127,17 @@ fn main() -> Result<()> {
                 return Ok(std::io::stdout().write_all(bindings::EXAMPLE.as_bytes())?);
             }
             Some("-h" | "--help") => {
-                println!("{USAGE}");
-                if let Some(path) = bindings::config_path() {
-                    println!("Config: {}", path.display());
-                }
+                println!("{}", usage(std::io::stdout().is_terminal()));
                 return Ok(());
             }
             Some("-V" | "--version") => {
                 println!("woom {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            _ => anyhow::bail!("Unknown option {arg:?}\n{USAGE}"),
+            _ => anyhow::bail!(
+                "Unknown option {arg:?}\n{}",
+                usage(std::io::stderr().is_terminal())
+            ),
         }
     } else {
         Selection::Full

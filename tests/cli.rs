@@ -16,6 +16,10 @@ fn config_commands_work_without_wayland_and_preserve_edits() {
     let help = run(&["--help"]);
     assert!(help.status.success());
     assert!(
+        !help.stdout.contains(&0x1b),
+        "piped help must be plain text"
+    );
+    assert!(
         String::from_utf8(help.stdout)
             .unwrap()
             .contains(&path.display().to_string())

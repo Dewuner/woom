@@ -135,6 +135,8 @@ hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd(woom .. " --region"))
 | `woom --version` 或 `woom -V` | 确认当前运行的版本 |
 | `woom --print-config` | 在终端查看完整默认配置，不写文件 |
 
+`woom --help` 在交互终端中高亮显示选项和配置路径。设置 `NO_COLOR=1` 或把输出重定向到文件即可查看纯文本。`--print-config` 始终输出纯 TOML。
+
 例如，把直线改到 E，箭头改到 Q。在生成的文件中修改已有的两行即可，避免重复添加 `[keybindings]`。也可以自行创建一个只包含以下内容的文件。
 
 ```toml
