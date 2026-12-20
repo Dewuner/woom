@@ -295,7 +295,9 @@ fn main() -> Result<()> {
         }
         if panel_changed {
             match panel {
-                Some((kind, _, _)) => kind.draw(&mut panel_layer, &qh, &shm, size, color)?,
+                Some((kind, _, _)) => {
+                    kind.draw(&mut panel_layer, &qh, &shm, size, color, &app.bindings)?
+                }
                 None => panel_layer.hide(),
             }
             last_panel = panel;
@@ -397,6 +399,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
         use wl_pointer::{Axis, ButtonState, Event};
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
+        const BTN_MIDDLE: u32 = 0x112;
         let Some((width, height)) = app.size else {
             return;
         };
@@ -442,6 +445,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 _ => (),
             },
             Event::Button { .. } | Event::Axis { .. } if app.selection.selecting() => {}
+            Event::Button {
+                button: BTN_MIDDLE,
+                state: WEnum::Value(ButtonState::Pressed),
+                ..
+            } => app.request_copy(bindings::Trigger::Middle { shift: app.shift }),
             Event::Button {
                 button: BTN_RIGHT,
                 state: WEnum::Value(state),

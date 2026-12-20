@@ -178,6 +178,7 @@ cat > notify-send <<'NOTIFY'
 case "$*" in
     *critical*) echo "$*" >> errors; exit 0 ;;
 esac
+echo copied >> copies.log
 if [ ! -e first.png ]; then
     wl-paste --type image/png > first.png || exit 1
     while [ ! -e dismissed ]; do sleep 0.03; done
@@ -188,8 +189,8 @@ fi
 NOTIFY
 printf '%s\n' '#!/bin/sh' 'test "$*" = "-f -" && cat > swappy.png' > swappy
 chmod +x notify-send swappy
-# Reserve physical E=18, R=19, Y=21, U=22, Enter=28, S=31, D=32, F=33, C=46, Slash=53, Space=57, Tab=15.
-keys=(-d 1 -k Escape 1234567890bgj -k Tab hierkyulmnop -k Return qasdf)
+# Reserve physical Q=16, E=18, R=19, Y=21, U=22, Enter=28, S=31, D=32, F=33, C=46, Slash=53, Space=57, Tab=15.
+keys=(-d 1 -k Escape 1234567890bgj -k Tab qierkyulmnop -k Return hasdf)
 for i in {1..12}; do keys+=(-k "F$i"); done
 keys+=(-k c)
 for i in {13..18}; do keys+=(-k "F$i"); done
@@ -201,7 +202,7 @@ mkdir fail
 printf '%s\n' '#!/bin/sh' 'exit 1' > fail/wl-copy
 chmod +x fail/wl-copy
 for mode in waiting failure; do
-    wtype "${keys[@]}" -s 850 -k Return -s 200 -k y -s 200 -k Escape -s 250 &
+    wtype "${keys[@]}" -s 850 -k q -s 200 -k e -s 200 -k Escape -s 250 &
     keyboard=$!
     sleep 0.35
     if [[ $mode == waiting ]]; then
@@ -224,7 +225,7 @@ done
     swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
     bg=$!
     wtype "${keys[@]}" -s 1100 -k 4 -s 1700 -M shift -k slash -m shift -s 600 \
-        -k Escape -s 500 -M shift -k slash -m shift -s 400 -k Return -s 400 &
+        -k Escape -s 500 -M shift -k slash -m shift -s 400 -k q -s 400 &
     keyboard=$!
     sleep 0.4
     WAYLAND_DEBUG=client timeout 7s "$1" 2>client.log &
@@ -264,6 +265,8 @@ for target in 1 2; do
         cx=342; cy=252; outside=810; cropped=630
         opts=(--region)
         line=d
+        copy=(-k e)
+        finish=(-k q)
     else
         export CURSOR='960, 96'
         geometry=400x260+80+60
@@ -271,15 +274,18 @@ for target in 1 2; do
         cx=190; cy=140; outside=450; cropped=350
         opts=()
         line=e
+        # F1 and F2 signal the virtual pointer to click while Shift is held and after release.
+        copy=(-M shift -k F1 -s 350 -m shift)
+        finish=(-k F2)
         mkdir -p woom
         printf '%s\n' '[keybindings]' 'line = "E"' > woom/config.toml
     fi
     swaybg -i "$HOME/test.png" -m stretch 2>bg.log &
     bg=$!
     wtype "${keys[@]}" -s 1100 -k s -s 430 -P c -s 400 -p c -k u -s 350 \
-        -M ctrl -k r -m ctrl -s 350 -k f -s 300 -k space -s 300 -k y \
+        -M ctrl -k r -m ctrl -s 350 -k f -s 300 -k space -s 300 "${copy[@]}" \
         -s 650 -k f -k 4 -k Tab -s 250 -M shift -P c -s 500 -p c -m shift \
-        -P "$line" -s 400 -M shift -s 480 -m shift -p "$line" -k Return -s 650 &
+        -P "$line" -s 400 -M shift -s 480 -m shift -p "$line" "${finish[@]}" -s 650 &
     keyboard=$!
     sleep 0.4
     XDG_CONFIG_HOME="$PWD" WAYLAND_DEBUG=client timeout 10s "$1" "${opts[@]}" 2>client.log &
@@ -300,6 +306,7 @@ for target in 1 2; do
     check_ink snapped-line 200 240 b
     check_light locked.ppm ellipse.ppm "$cx" "$cy" 99 101
     check_light locked.ppm ellipse.ppm "$outside" "$cy" 23 27
+    [[ $(wc -l < copies.log) == 2 ]]
     cmp first.png swappy.png
     [[ $(magick identify -format '%wx%h' first.png) == "$expected" ]]
     [[ $(magick identify -format '%wx%h' final.png) == "$expected" ]]
@@ -311,7 +318,12 @@ for target in 1 2; do
     check_light export.ppm ref.ppm 0 0 99 101
     check_light first.png ref.ppm 0 0 99 101
     check_light first.png ref.ppm "$cropped" 0 23 27
-    echo "PASS: HEADLESS-$target region, $line line snap, undo, redo, spotlight lock, y, Enter, Swappy"
+    if [[ $target == 1 ]]; then
+        echo "PASS: E keeps editing, Q copies and exits"
+    else
+        echo "PASS: Shift + middle keeps editing, middle copies and exits"
+    fi
+    echo "PASS: HEADLESS-$target region, $line line snap, undo, redo, spotlight lock, Swappy"
     cd "$HOME"
 done
 

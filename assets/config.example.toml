@@ -1,8 +1,8 @@
 # Woom reads this file at startup. Press ? to see your active shortcuts.
 # Change a value below, save, then reopen Woom. Omitted keys use defaults.
-# Example: change line to "E" and arrow to "Q".
+# Example: change line to "W" and arrow to "G".
 # Use A-Z, 0, 7, 8 or 9 (physical US layout, case-insensitive).
-# Esc, Shift+/, colors 1-6 and mouse gestures are fixed.
+# Esc, Shift+/, colors 1-6 and left/right mouse buttons are fixed.
 
 [keybindings]
 
@@ -25,5 +25,8 @@ reset = "0"         # Reset the view
 cursor = "Tab"      # Cycle cursor style
 spotlight = "F"     # Toggle the spotlight
 lock = "Space"      # Lock or unlock its position
-copy = "Y"          # Copy and keep editing
-copy_exit = "Enter" # Copy and exit
+
+# Copy shortcuts accept one name or a list. The first keyboard key and
+# middle-click gestures appear in help. Extra keys work as alternatives.
+copy = ["E", "Shift+MouseMiddle"] # Copy and keep editing
+copy_exit = ["Q", "MouseMiddle"] # Copy and exit on success

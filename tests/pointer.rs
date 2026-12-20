@@ -112,6 +112,13 @@ fn virtual_pointer() {
             park();
         };
         let draw = |points: &[(u32, u32)]| drag(0x111, points);
+        let middle_click = || {
+            pointer.button(900, 0x112, ButtonState::Pressed);
+            pointer.frame();
+            pointer.button(910, 0x112, ButtonState::Released);
+            pointer.frame();
+            conn.roundtrip().unwrap();
+        };
         if env::var_os("REGION").is_some() {
             wait_key(31, 1);
             drag(0x110, &[(480, 320), (80, 60)]);
@@ -128,7 +135,12 @@ fn virtual_pointer() {
             wait_key(57, 1);
             move_to(offset + 450, 280);
             snapshot("locked.ppm", 100);
-            wait_key(21, 1);
+            if target == "1" {
+                wait_key(18, 1); // E
+            } else {
+                wait_key(34, 1); // F1 with Shift
+                middle_click();
+            }
             wait_key(15, 1);
             capture("dot.ppm", 80, true);
             wait_key(46, 2);
@@ -142,9 +154,16 @@ fn virtual_pointer() {
             snapshot("free-line.ppm", 100);
             // Shift changes the preview while the pointer is stationary.
             snapshot("snapped-line.ppm", 420);
+            if target == "2" {
+                middle_click(); // Ignored during a stroke.
+            }
             pointer.button(800, 0x111, ButtonState::Released);
             pointer.frame();
             conn.roundtrip().unwrap();
+            if target == "2" {
+                wait_key(35, 1); // F2 after releasing Shift
+                middle_click();
+            }
             return;
         }
         wait_key(11, 2);

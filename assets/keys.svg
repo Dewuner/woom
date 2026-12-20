@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="56" height="1276" font-family="Iosevka" font-size="16" font-weight="500" fill="#76E7D4" text-anchor="middle">
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="1342" font-family="Iosevka" font-size="16" font-weight="500" fill="#76E7D4" text-anchor="middle">
   <!-- 56 × 22 per key, indexed by Linux evdev code. -->
   <defs>
     <rect id="w24" x="16" y="-10" width="24" height="20" rx="5" fill="#292E44" stroke="#535975"/>
@@ -49,4 +49,12 @@
   <g transform="translate(0 1111)"><use href="#w24"/><text x="28" y="5">M</text></g>
   <g transform="translate(0 1177)"><use href="#w24"/><text x="28" y="5">?</text></g>
   <g transform="translate(0 1265)"><use href="#w52"/><text x="28" y="5">Space</text></g>
+  <!-- Rows 58–60: middle click, chord and alternative separators. -->
+  <g transform="translate(28 1287)">
+    <rect x="-7.5" y="-10" width="15" height="20" rx="7" fill="none" stroke="#B9BDDA" stroke-width="1.5"/>
+    <path d="M0-10V0 M-7.5 0H7.5" stroke="#B9BDDA" stroke-width="1.5"/>
+    <rect x="-2.5" y="-8.5" width="5" height="8" rx="2.5"/>
+  </g>
+  <text x="28" y="1314" fill="#ABB2CC">+</text>
+  <text x="28" y="1336" fill="#ABB2CC">/</text>
 </svg>

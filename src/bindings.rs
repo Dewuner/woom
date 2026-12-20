@@ -53,7 +53,40 @@ impl Key {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trigger {
+    Keyboard(Key),
+    Middle { shift: bool },
+}
+
+fn copy_triggers(name: &str, value: &toml::Value) -> Result<Vec<Trigger>> {
+    let values = match value {
+        toml::Value::Array(list) if list.is_empty() => bail!("{name} cannot be empty"),
+        toml::Value::Array(list) => list.as_slice(),
+        single => std::slice::from_ref(single),
+    };
+    let mut triggers = Vec::new();
+    for value in values {
+        let label = value
+            .as_str()
+            .with_context(|| format!("{name} expects a key name or a list of names"))?;
+        let trigger = match label.to_ascii_lowercase().as_str() {
+            "mousemiddle" => Trigger::Middle { shift: false },
+            "shift+mousemiddle" => Trigger::Middle { shift: true },
+            _ => Trigger::Keyboard(
+                Key::parse(label)
+                    .with_context(|| format!("unsupported shortcut {label:?} for {name}"))?,
+            ),
+        };
+        if triggers.contains(&trigger) {
+            bail!("duplicate shortcut {label:?} in {name}");
+        }
+        triggers.push(trigger);
+    }
+    Ok(triggers)
+}
+
+#[derive(PartialEq)]
 pub struct Bindings {
     pub arrow: Key,
     pub line: Key,
@@ -67,8 +100,8 @@ pub struct Bindings {
     pub ctrl_undo: Key,
     pub ctrl_redo: Key,
     pub region: Key,
-    pub copy: Key,
-    pub copy_exit: Key,
+    pub copy: Vec<Trigger>,
+    pub copy_exit: Vec<Trigger>,
 }
 
 pub const EXAMPLE: &str = include_str!("../assets/config.example.toml");
@@ -138,6 +171,8 @@ impl Bindings {
         let keys = defaults["keybindings"]
             .as_table_mut()
             .context("missing built-in keybindings")?;
+        let default_copy = !overrides.contains_key("copy");
+        let default_exit = !overrides.contains_key("copy_exit");
         keys.extend(overrides);
         let mut used = Vec::new();
         let mut bind = |name: &'static str| -> Result<Key> {
@@ -150,12 +185,7 @@ impl Bindings {
             let key = Key::parse(label)
                 .with_context(|| format!("unsupported key {label:?} for {name}"))?;
             // Chords and mouse combinations have room for one narrow key.
-            if key.width() > 24
-                && !matches!(
-                    name,
-                    "cursor" | "lock" | "copy_exit" | "reset" | "copy" | "spotlight"
-                )
-            {
+            if key.width() > 24 && !matches!(name, "cursor" | "lock" | "reset" | "spotlight") {
                 bail!("{name} needs a single letter or digit");
             }
             let ctrl = name.starts_with("ctrl_");
@@ -165,7 +195,7 @@ impl Bindings {
             used.push((key, ctrl, name));
             Ok(key)
         };
-        let result = Self {
+        let mut result = Self {
             arrow: bind("arrow")?,
             line: bind("line")?,
             rectangle: bind("rectangle")?,
@@ -178,9 +208,41 @@ impl Bindings {
             ctrl_undo: bind("ctrl_undo")?,
             ctrl_redo: bind("ctrl_redo")?,
             region: bind("region")?,
-            copy: bind("copy")?,
-            copy_exit: bind("copy_exit")?,
+            copy: copy_triggers("copy", &keys.remove("copy").context("missing copy")?)?,
+            copy_exit: copy_triggers(
+                "copy_exit",
+                &keys.remove("copy_exit").context("missing copy_exit")?,
+            )?,
         };
+        // Older partial configs may already use E or Q for another action.
+        let owner = |trigger: &Trigger| {
+            used.iter().find_map(|&(key, ctrl, name)| {
+                (!ctrl && *trigger == Trigger::Keyboard(key)).then_some(name)
+            })
+        };
+        if default_copy {
+            result
+                .copy
+                .retain(|t| owner(t).is_none() && !result.copy_exit.contains(t));
+        }
+        if default_exit {
+            result
+                .copy_exit
+                .retain(|t| owner(t).is_none() && !result.copy.contains(t));
+        }
+        for (name, triggers) in [("copy", &result.copy), ("copy_exit", &result.copy_exit)] {
+            if triggers.is_empty() {
+                bail!("no shortcuts left for {name}");
+            }
+            for t in triggers {
+                if let Some(other) = owner(t) {
+                    bail!("{name} conflicts with {other}");
+                }
+            }
+        }
+        if result.copy.iter().any(|t| result.copy_exit.contains(t)) {
+            bail!("copy and copy_exit share a shortcut");
+        }
         if let Some(name) = keys.keys().next() {
             bail!("unknown shortcut {name}");
         }
@@ -204,9 +266,20 @@ impl App {
         self.circle = down(self.bindings.ellipse);
     }
 
+    pub fn request_copy(&mut self, trigger: Trigger) {
+        if self.ctrl || self.selection.selecting() || self.annotations.drawing() {
+            return;
+        }
+        if self.bindings.copy.contains(&trigger) {
+            self.copy = Some(CopyAction::Stay);
+        } else if self.bindings.copy_exit.contains(&trigger) {
+            self.copy = Some(CopyAction::Exit);
+        }
+    }
+
     pub fn key(&mut self, code: u32, pressed: bool) {
         let key = Key(code);
-        let b = self.bindings;
+        let b = &self.bindings;
         if pressed && self.ctrl && key == b.ctrl_redo {
             self.annotations.redo();
         } else if pressed && self.ctrl && key == b.ctrl_undo {
@@ -242,15 +315,6 @@ impl App {
                 self.annotations.cancel();
                 self.copy = None;
                 self.selection = Selection::Waiting;
-            } else if (key == b.copy || key == b.copy_exit)
-                && !self.ctrl
-                && !self.selection.selecting()
-            {
-                self.copy = Some(if key == b.copy {
-                    CopyAction::Stay
-                } else {
-                    CopyAction::Exit
-                });
             } else if key == b.reset {
                 self.annotations.cancel();
                 self.camera = view::Camera::default();
@@ -262,6 +326,8 @@ impl App {
                 if !self.help {
                     self.palette_until = Some(Instant::now() + Duration::from_millis(1200));
                 }
+            } else {
+                self.request_copy(Trigger::Keyboard(key));
             }
         }
     }
@@ -300,6 +366,14 @@ fn reject_conflicts_reserved_keys_and_unknown_names() {
         "line='Shift'",
         "line='Tab'",
         "line=2",
+        "copy=[]",
+        "copy=[1]",
+        "copy=['Y', 'y']",
+        "copy_exit=['Q', 'A']",
+        "copy='Shift+MouseLeft'",
+        "copy='MouseMiddle'\ncopy_exit='mousemiddle'",
+        "copy=['E', 'T']\ncopy_exit='t'",
+        "line=['W']",
         "lin='D'",
         "ctrl_redo='z'",
         "line='D'\nline='E'",
@@ -314,4 +388,65 @@ fn reject_conflicts_reserved_keys_and_unknown_names() {
     let swapped = Bindings::parse("[keybindings]\narrow='D'\nline='A'").unwrap();
     assert_eq!(swapped.arrow, Bindings::default().line);
     assert_eq!(swapped.line, Bindings::default().arrow);
+}
+
+#[test]
+fn only_left_hand_keys_and_middle_clicks_copy_by_default() {
+    let mut app = App::default();
+    for code in [21, 28] {
+        // Y, Enter
+        app.key(code, true);
+        app.key(code, false);
+        assert!(app.copy.is_none());
+    }
+    app.key(18, true); // E
+    assert!(matches!(app.copy.take(), Some(CopyAction::Stay)));
+    app.key(18, false);
+    assert!(app.copy.is_none());
+    app.key(16, true); // Q
+    assert!(matches!(app.copy.take(), Some(CopyAction::Exit)));
+    app.request_copy(Trigger::Middle { shift: true });
+    assert!(matches!(app.copy.take(), Some(CopyAction::Stay)));
+    app.request_copy(Trigger::Middle { shift: false });
+    assert!(matches!(app.copy.take(), Some(CopyAction::Exit)));
+}
+
+#[test]
+fn copy_is_blocked_during_selection_drawing_and_ctrl() {
+    let mut app = App {
+        selection: Selection::Waiting,
+        ..Default::default()
+    };
+    let blocked = |app: &mut App| {
+        app.key(16, true);
+        app.request_copy(Trigger::Middle { shift: false });
+        app.request_copy(Trigger::Middle { shift: true });
+        assert!(app.copy.is_none());
+    };
+    blocked(&mut app);
+    app.selection = Selection::Drag((0., 0.), (0.5, 0.5));
+    blocked(&mut app);
+    app.selection = Selection::Full;
+    app.annotations.begin(crate::Tool::Pen, (0., 0.));
+    blocked(&mut app);
+    app.annotations.cancel();
+    app.ctrl = true;
+    blocked(&mut app);
+}
+
+#[test]
+fn explicit_keys_override_implicit_copy_shortcuts() {
+    let old = Bindings::parse("[keybindings]\ncopy='Y'\ncopy_exit='Enter'").unwrap();
+    assert_eq!(old.copy, [Trigger::Keyboard(Key(21))]);
+    assert_eq!(old.copy_exit, [Trigger::Keyboard(Key::ENTER)]);
+    let partial = Bindings::parse("[keybindings]\nline='E'\narrow='Q'").unwrap();
+    assert_eq!(partial.line, Key(18));
+    assert_eq!(partial.arrow, Key(16));
+    assert_eq!(partial.copy, [Trigger::Middle { shift: true }]);
+    assert_eq!(partial.copy_exit, [Trigger::Middle { shift: false }]);
+    let mouse =
+        Bindings::parse("[keybindings]\ncopy='mousemiddle'\ncopy_exit=['Shift+MouseMiddle']")
+            .unwrap();
+    assert_eq!(mouse.copy, [Trigger::Middle { shift: false }]);
+    assert_eq!(mouse.copy_exit, [Trigger::Middle { shift: true }]);
 }

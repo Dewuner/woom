@@ -69,8 +69,8 @@
     <text x="20" y="599">Select region</text>
     <g transform="translate(248 594)" fill="#76E7D4"><use href="#mouse"/><path d="M7.7-1V-9Q2-8 2-2V-1Z"/><text x="24" y="5">Drag</text></g>
     <text x="238" y="599" text-anchor="middle" fill="#ABB2CC">→</text>
-    <text x="20" y="624">Copy and keep editing</text>
-    <text x="20" y="649">Copy and exit</text>
+    <text x="20" y="624">Copy</text>
+    <text x="20" y="649">Copy &amp; exit</text>
     <text x="20" y="674">Exit Woom</text>
     <text x="290" y="674" text-anchor="middle" fill="#ABB2CC">×2</text>
   <text x="20" y="697" font-size="15" font-weight="bold" fill="#C5A3FF">COLORS</text>

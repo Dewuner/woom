@@ -1,7 +1,7 @@
 use crate::{
     App, Tool,
     annotations::COLORS,
-    bindings::{Bindings, Key},
+    bindings::{Bindings, Key, Trigger},
     overlay::Overlay,
 };
 use anyhow::Result;
@@ -12,7 +12,6 @@ use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Panel {
     Help {
-        bindings: Bindings,
         tool: Tool,
         shift: bool,
         spotlight: bool,
@@ -25,7 +24,6 @@ impl App {
     pub fn panel(&self, now: Instant) -> Option<Panel> {
         if self.help {
             Some(Panel::Help {
-                bindings: self.bindings,
                 tool: self
                     .annotations
                     .preview_tool()
@@ -63,7 +61,7 @@ fn highlight(image: &mut Pixmap, x: usize, y: usize, width: usize) {
 }
 
 impl Panel {
-    fn image(self, selected: usize) -> Result<Pixmap> {
+    fn image(self, selected: usize, b: &Bindings) -> Result<Pixmap> {
         // Static labels at 2x. Draw live swatches in RGBA before conversion to wl_shm.
         let mut image = Pixmap::decode_png(match self {
             Self::Help { .. } => include_bytes!("../assets/help.png"),
@@ -71,7 +69,6 @@ impl Panel {
         })?;
         let help = matches!(self, Self::Help { .. });
         if let Self::Help {
-            bindings: b,
             tool,
             shift,
             spotlight,
@@ -80,8 +77,8 @@ impl Panel {
         {
             let atlas = Pixmap::decode_png(include_bytes!("../assets/keys.png"))?;
             // Each 56 × 22 logical cell contains a centered keycap at 2x.
-            let mut cap = |key: Key, x: usize, y: usize, active: bool| {
-                let start = key.code() as usize * 112 * 44 * 4;
+            let mut stamp = |row: u32, x: usize, y: usize, highlight_width: Option<usize>| {
+                let start = row as usize * 112 * 44 * 4;
                 let sprite =
                     tiny_skia::PixmapRef::from_bytes(&atlas.data()[start..], 112, 44).unwrap();
                 image.draw_pixmap(
@@ -92,9 +89,45 @@ impl Panel {
                     Transform::identity(),
                     None,
                 );
-                if active {
-                    highlight(&mut image, x, y, key.width());
+                if let Some(width) = highlight_width {
+                    highlight(&mut image, x, y, width);
                 }
+            };
+            // The last three atlas rows are symbols rather than evdev keys.
+            const MIDDLE: u32 = 58;
+            const PLUS: u32 = 59;
+            const SLASH: u32 = 60;
+            for (triggers, y) in [(&b.copy, 619), (&b.copy_exit, 644)] {
+                let mut right = 304;
+                let mut place = |row, width| {
+                    stamp(row, right - width / 2, y, None);
+                    right -= width;
+                };
+                let mut mouse = false;
+                for shift in [false, true] {
+                    if triggers.contains(&Trigger::Middle { shift }) {
+                        if mouse {
+                            place(SLASH, 16);
+                        }
+                        place(MIDDLE, 18);
+                        if shift {
+                            place(PLUS, 16);
+                            place(Key::SHIFT.code(), Key::SHIFT.width());
+                        }
+                        mouse = true;
+                    }
+                }
+                if let Some(Trigger::Keyboard(key)) =
+                    triggers.iter().find(|t| matches!(t, Trigger::Keyboard(_)))
+                {
+                    if mouse {
+                        place(SLASH, 16);
+                    }
+                    place(key.code(), key.width());
+                }
+            }
+            let mut cap = |key: Key, x, y, active: bool| {
+                stamp(key.code(), x, y, active.then_some(key.width()));
             };
             cap(Key::QUESTION, 236, 27, false);
             cap(Key::ESC, 286, 27, false);
@@ -105,8 +138,6 @@ impl Panel {
                 (b.lock, 236, locked),
                 (b.ctrl_undo, 517, false),
                 (b.ctrl_redo, 542, false),
-                (b.copy, 619, false),
-                (b.copy_exit, 644, false),
             ] {
                 cap(key, 304 - key.width() / 2, y, active);
             }
@@ -171,8 +202,9 @@ impl Panel {
         shm: &WlShm,
         (w, h): (u32, u32),
         selected: usize,
+        bindings: &Bindings,
     ) -> Result<()> {
-        let image = self.image(selected)?;
+        let image = self.image(selected, bindings)?;
         let margin = 24.min(w / 16).min(h / 16);
         let scale = 0.5_f64
             .min(f64::from(w - 2 * margin) / f64::from(image.width()))
@@ -200,16 +232,20 @@ fn panel_swatches_use_the_same_colors_as_ink() {
         ..Default::default()
     };
     let help = app.panel(Instant::now()).unwrap();
-    let active = help.image(2).unwrap();
+    let active = help.image(2, &app.bindings).unwrap();
     app.line = false;
-    let idle = app.panel(Instant::now()).unwrap().image(2).unwrap();
+    let idle = app
+        .panel(Instant::now())
+        .unwrap()
+        .image(2, &app.bindings)
+        .unwrap();
     for (x, y) in [(208, 363), (27, 465)] {
         assert!(active.pixel(2 * x, 2 * y).unwrap().green() > 200);
         assert!(idle.pixel(2 * x, 2 * y).unwrap().green() < 100);
     }
     for (image, y, x0, step) in [
         (active, 1438, 84, 96),
-        (Panel::Palette.image(2).unwrap(), 54, 80, 80),
+        (Panel::Palette.image(2, &app.bindings).unwrap(), 54, 80, 80),
     ] {
         for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
             let x = x0 + i as u32 * step;
@@ -226,7 +262,12 @@ fn swapping_line_and_arrow_swaps_the_highlighted_glyph() {
         help: true,
         ..Default::default()
     };
-    let render = |app: &App| app.panel(Instant::now()).unwrap().image(0).unwrap();
+    let render = |app: &App| {
+        app.panel(Instant::now())
+            .unwrap()
+            .image(0, &app.bindings)
+            .unwrap()
+    };
     app.key(30, true);
     let before = render(&app);
     app.key(30, false);
@@ -241,4 +282,31 @@ fn swapping_line_and_arrow_swaps_the_highlighted_glyph() {
     assert_ne!(cap(&before, 338), cap(&before, 363));
     assert_eq!(cap(&before, 338), cap(&after, 363));
     assert_eq!(cap(&before, 363), cap(&after, 338));
+}
+
+#[test]
+fn copy_rows_follow_the_primary_key_and_mouse_gesture() {
+    let mut app = App {
+        help: true,
+        ..Default::default()
+    };
+    let panel = app.panel(Instant::now()).unwrap();
+    let render = |app: &App| panel.image(0, &app.bindings).unwrap();
+    let default = render(&app);
+    app.bindings.copy.push(Trigger::Keyboard(Key::ENTER)); // Extra alias stays hidden.
+    assert_eq!(default, render(&app));
+    app.bindings
+        .copy
+        .retain(|t| matches!(t, Trigger::Middle { .. }));
+    let mouse = render(&app);
+    assert_ne!(default, mouse);
+    std::mem::swap(&mut app.bindings.copy, &mut app.bindings.copy_exit);
+    let swapped = render(&app);
+    let row = |image: &Pixmap, y| {
+        image
+            .clone_rect(tiny_skia::IntRect::from_xywh(244, 2 * y - 22, 370, 44).unwrap())
+            .unwrap()
+    };
+    assert_eq!(row(&mouse, 619), row(&swapped, 644));
+    assert_eq!(row(&mouse, 644), row(&swapped, 619));
 }
