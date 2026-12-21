@@ -128,13 +128,12 @@ fn width_image(width: Width, color: usize) -> Result<Pixmap> {
 
 impl Panel {
     fn image(self, selected: usize, b: &Bindings) -> Result<Pixmap> {
-        // Static labels at 2x. Draw live swatches in RGBA before conversion to wl_shm.
+        // Composite at 2x in RGBA before conversion to wl_shm.
         let mut image = Pixmap::decode_png(match self {
             Self::Help { .. } => include_bytes!("../assets/help.png"),
             Self::Width(width) => return width_image(width, selected),
             Self::Palette => include_bytes!("../assets/palette.png"),
         })?;
-        let help = matches!(self, Self::Help { .. });
         if let Self::Help {
             tool,
             shift,
@@ -164,112 +163,119 @@ impl Panel {
             const MIDDLE: u32 = 58;
             const PLUS: u32 = 59;
             const SLASH: u32 = 60;
-            for (triggers, y) in [(&b.copy, 669), (&b.copy_exit, 694)] {
-                let mut right = 304;
+            const LEFT: usize = 23;
+            for (triggers, y) in [(&b.copy, 794), (&b.copy_exit, 822)] {
+                let mut x = LEFT;
                 let mut place = |row, width| {
-                    stamp(row, right - width / 2, y, None);
-                    right -= width;
+                    stamp(row, x + width / 2, y, None);
+                    x += width;
                 };
-                let mut mouse = false;
-                for shift in [false, true] {
-                    if triggers.contains(&Trigger::Middle { shift }) {
-                        if mouse {
-                            place(SLASH, 16);
-                        }
-                        place(MIDDLE, 18);
-                        if shift {
-                            place(PLUS, 16);
-                            place(Key::SHIFT.code(), Key::SHIFT.width());
-                        }
-                        mouse = true;
-                    }
-                }
-                if let Some(Trigger::Keyboard(key)) =
-                    triggers.iter().find(|t| matches!(t, Trigger::Keyboard(_)))
-                {
-                    if mouse {
-                        place(SLASH, 16);
-                    }
+                let key = triggers.iter().find(|t| matches!(t, Trigger::Keyboard(_)));
+                if let Some(Trigger::Keyboard(key)) = key {
                     place(key.code(), key.width());
                 }
+                let mut separate = key.is_some();
+                for shift in [true, false] {
+                    if triggers.contains(&Trigger::Middle { shift }) {
+                        if separate {
+                            place(SLASH, 16);
+                        }
+                        if shift {
+                            place(Key::SHIFT.code(), Key::SHIFT.width());
+                            place(PLUS, 16);
+                        }
+                        place(MIDDLE, 20);
+                        separate = true;
+                    }
+                }
             }
-            let mut cap = |key: Key, x, y, active: bool| {
-                stamp(key.code(), x, y, active.then_some(key.width()));
+            let mut cap = |key: Key, left, y, active: bool| {
+                let width = key.width();
+                stamp(key.code(), left + width / 2, y, active.then_some(width));
             };
-            cap(Key::QUESTION, 236, 27, false);
-            cap(Key::ESC, 286, 27, false);
+            cap(Key::QUESTION, 279, 26, false);
+            cap(Key::ESC, 325, 26, false);
             for (key, y, active) in [
-                (b.reset, 134, false),
-                (b.cursor, 159, false),
-                (b.spotlight, 211, spotlight),
-                (b.lock, 236, locked),
-                (b.ctrl_undo, 567, false),
-                (b.ctrl_redo, 592, false),
+                (b.reset, 162, false),
+                (b.cursor, 190, false),
+                (b.spotlight, 250, spotlight),
+                (b.lock, 278, locked),
+                (Key::CTRL, 306, false),
+                (b.arrow, 394, tool == Tool::Arrow),
+                (b.line, 422, tool == Tool::Line),
+                (b.rectangle, 450, tool == Tool::Rectangle),
+                (b.ellipse, 478, tool == Tool::Ellipse),
+                (Key::SHIFT, 506, tool == Tool::Circle),
+                (
+                    Key::SHIFT,
+                    534,
+                    shift && matches!(tool, Tool::Arrow | Tool::Line),
+                ),
+                (b.undo, 678, false),
+                (Key::CTRL, 706, false),
+                (b.region, 766, false),
+                (Key::ESC, 850, false),
             ] {
-                cap(key, 304 - key.width() / 2, y, active);
+                cap(key, LEFT, y, active);
             }
-            cap(Key::CTRL, 190, 261, false);
-            cap(b.arrow, 216, 338, tool == Tool::Arrow);
-            cap(b.line, 216, 363, tool == Tool::Line);
-            cap(b.rectangle, 216, 388, tool == Tool::Rectangle);
-            cap(b.ellipse, 216, 413, tool == Tool::Ellipse);
-            cap(b.ellipse, 216, 438, tool == Tool::Circle);
-            cap(Key::SHIFT, 158, 438, tool == Tool::Circle);
-            cap(
-                Key::SHIFT,
-                46,
-                465,
-                shift && matches!(tool, Tool::Arrow | Tool::Line),
-            );
-            if let Some(key) = b.stroke_width {
-                cap(key, 200, 490, false);
-                cap(key, 200, 515, false);
-            }
-            cap(b.undo, 184, 567, false);
-            cap(Key::CTRL, 238, 567, false);
-            cap(Key::CTRL, 238, 592, false);
-            cap(b.region, 216, 644, false);
-            cap(Key::ESC, 262, 719, false);
-            for (i, key) in Key::COLORS.into_iter().enumerate() {
-                cap(key, 42 + 48 * i, 798, i == selected);
-            }
-            if b.stroke_width.is_none() {
-                // Close the gap when a legacy binding occupies the default width key.
+            cap(b.ellipse, 95, 506, tool == Tool::Circle);
+            cap(Key::CTRL, 67, 678, false);
+            cap(b.ctrl_undo, 131, 678, false);
+            cap(b.ctrl_redo, 87, 706, false);
+
+            let color_y = if let Some(key) = b.stroke_width {
+                cap(key, LEFT, 562, false);
+                cap(key, LEFT, 590, false);
+                618.
+            } else {
+                // Omit both width rows when a legacy binding occupies the default key.
                 let stride = image.width() as usize * 4;
                 image
                     .data_mut()
-                    .copy_within(2 * 528 * stride.., 2 * 478 * stride);
+                    .copy_within(2 * 604 * stride.., 2 * 548 * stride);
                 image = image
                     .clone_rect(
-                        IntRect::from_xywh(0, 0, image.width(), image.height() - 100).unwrap(),
+                        IntRect::from_xywh(0, 0, image.width(), image.height() - 112).unwrap(),
                     )
                     .unwrap();
-            }
-        }
-        let y = image.height() as f32 - if help { 94. } else { 86. };
-        let mut paint = Paint::default();
-        for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
-            let x = if help {
-                84. + 96. * i as f32
-            } else {
-                80. + 80. * i as f32
+                562.
             };
-            let mut circle = |radius, [r, g, b]: [u8; 3]| {
-                paint.set_color_rgba8(r, g, b, 255);
-                image.fill_path(
-                    &PathBuilder::from_circle(x, y, radius).unwrap(),
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            };
-            if i == selected {
-                circle(31., [238, 242, 255]);
-                circle(27., [18, 20, 33]);
-                circle(21., [r, g, b]);
-            } else {
-                circle(17., [r, g, b]);
+
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(238, 242, 255, 255);
+            let ring =
+                PathBuilder::from_circle(35. + 29. * selected as f32, color_y, 12.5).unwrap();
+            image.stroke_path(
+                &ring,
+                &paint,
+                &Stroke {
+                    width: 1.5,
+                    ..Default::default()
+                },
+                Transform::from_scale(2., 2.),
+                None,
+            );
+        } else {
+            let mut paint = Paint::default();
+            for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
+                let x = 80. + 80. * i as f32;
+                let mut circle = |radius, [r, g, b]: [u8; 3]| {
+                    paint.set_color_rgba8(r, g, b, 255);
+                    image.fill_path(
+                        &PathBuilder::from_circle(x, 54., radius).unwrap(),
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                };
+                if i == selected {
+                    circle(31., [238, 242, 255]);
+                    circle(27., [18, 20, 33]);
+                    circle(21., [r, g, b]);
+                } else {
+                    circle(17., [r, g, b]);
+                }
             }
         }
         for pixel in image.data_mut().as_chunks_mut::<4>().0 {
@@ -323,19 +329,17 @@ fn panel_swatches_use_the_same_colors_as_ink() {
         .unwrap()
         .image(2, &app.bindings)
         .unwrap();
-    for (x, y) in [(208, 363), (27, 465)] {
+    for (x, y) in [(27, 422), (27, 534)] {
         assert!(active.pixel(2 * x, 2 * y).unwrap().green() > 200);
         assert!(idle.pixel(2 * x, 2 * y).unwrap().green() < 100);
     }
-    for (image, y, x0, step) in [
-        (active, 1538, 84, 96),
-        (Panel::Palette.image(2, &app.bindings).unwrap(), 54, 80, 80),
-    ] {
+    let palette = Panel::Palette.image(2, &app.bindings).unwrap();
+    for (image, y, x0, step, ring) in [(active, 1236, 70, 58, 25), (palette, 54, 80, 80, 29)] {
         for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
             let x = x0 + i as u32 * step;
-            let p = image.pixel(x, y).unwrap();
+            let p = image.pixel(x + 14, y).unwrap(); // Clear of the number on the swatch.
             assert_eq!([p.blue(), p.green(), p.red()], [r, g, b]);
-            assert_eq!(image.pixel(x + 29, y).unwrap().green() > 200, i == 2);
+            assert_eq!(image.pixel(x + ring, y).unwrap().green() > 200, i == 2);
         }
     }
 }
@@ -360,12 +364,12 @@ fn swapping_line_and_arrow_swaps_the_highlighted_glyph() {
     let after = render(&app);
     let cap = |image: &Pixmap, y| {
         image
-            .clone_rect(tiny_skia::IntRect::from_xywh(408, 2 * y - 20, 48, 40).unwrap())
+            .clone_rect(tiny_skia::IntRect::from_xywh(46, 2 * y - 20, 48, 40).unwrap())
             .unwrap()
     };
-    assert_ne!(cap(&before, 338), cap(&before, 363));
-    assert_eq!(cap(&before, 338), cap(&after, 363));
-    assert_eq!(cap(&before, 363), cap(&after, 338));
+    assert_ne!(cap(&before, 394), cap(&before, 422));
+    assert_eq!(cap(&before, 394), cap(&after, 422));
+    assert_eq!(cap(&before, 422), cap(&after, 394));
 }
 
 #[test]
@@ -388,11 +392,27 @@ fn copy_rows_follow_the_primary_key_and_mouse_gesture() {
     let swapped = render(&app);
     let row = |image: &Pixmap, y| {
         image
-            .clone_rect(tiny_skia::IntRect::from_xywh(244, 2 * y - 22, 370, 44).unwrap())
+            .clone_rect(tiny_skia::IntRect::from_xywh(40, 2 * y - 22, 406, 44).unwrap())
             .unwrap()
     };
-    assert_eq!(row(&mouse, 669), row(&swapped, 694));
-    assert_eq!(row(&mouse, 694), row(&swapped, 669));
+    assert_eq!(row(&mouse, 794), row(&swapped, 822));
+    assert_eq!(row(&mouse, 822), row(&swapped, 794));
+
+    // Even the widest key and both gestures must leave the description column clear.
+    app.bindings.copy_exit = vec![app.bindings.copy[0]];
+    app.bindings.copy = vec![
+        Trigger::Keyboard(Key::ENTER),
+        Trigger::Middle { shift: true },
+        Trigger::Middle { shift: false },
+    ];
+    let longest = render(&app);
+    assert_eq!(longest.pixel(46, 2 * 794), default.pixel(46, 2 * 794));
+    assert!(longest.pixel(2 * 205, 2 * 789).unwrap().green() > 180);
+    let description = IntRect::from_xywh(2 * 218, 2 * 794 - 22, 320, 44).unwrap();
+    assert_eq!(
+        default.clone_rect(description),
+        longest.clone_rect(description)
+    );
 }
 
 #[test]
@@ -426,5 +446,6 @@ fn width_panel_tracks_steps_and_expires_back_to_help() {
         .unwrap()
         .image(0, &app.bindings)
         .unwrap();
-    assert_eq!(legacy.height(), 1532);
+    assert_eq!(legacy.height(), 1652);
+    assert!(legacy.pixel(70 + 25, 2 * 562).unwrap().green() > 200);
 }
