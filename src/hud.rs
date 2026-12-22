@@ -1,5 +1,5 @@
 //! A click-through recording indicator. All coordinates here are logical pixels.
-use crate::{App, capture::shm_buffer, overlay::Overlay};
+use crate::{App, capture::shm_buffer, config::HudConfig, overlay::Overlay};
 use anyhow::{Context, Result, ensure};
 use tiny_skia::{IntRect, Pixmap, Transform};
 use wayland_client::{
@@ -48,6 +48,16 @@ impl Target {
             }
         }
         bars
+    }
+
+    fn layout(self, config: HudConfig) -> (Vec<IntRect>, Option<IntRect>) {
+        let corners = if config.corners {
+            self.corners()
+        } else {
+            Vec::new()
+        };
+        let clock = if config.timer { self.clock() } else { None };
+        (corners, clock)
     }
 
     fn clock(self) -> Option<IntRect> {
@@ -116,9 +126,10 @@ pub struct Hud {
 }
 
 impl Hud {
-    pub fn new(target: Target) -> Result<Option<Self>> {
+    pub fn new(target: Target, config: HudConfig) -> Result<Option<Self>> {
         let screen = target.screen;
-        if target.clock().is_none() && target.corners().is_empty() {
+        let (corner_rects, clock_rect) = target.layout(config);
+        if clock_rect.is_none() && corner_rects.is_empty() {
             return Ok(None);
         }
         // A fresh connection releases the frozen image, keyboard and pointer while recording.
@@ -167,8 +178,7 @@ impl Hud {
         parent.attach(Some(&blank), 0, 0);
         parent.commit();
         let new_overlay = || Overlay::new(&qh, &compositor, &sub, &vp, &parent);
-        let marks = target
-            .corners()
+        let marks = corner_rects
             .into_iter()
             .map(|bar| {
                 let arm = new_overlay();
@@ -179,7 +189,7 @@ impl Hud {
                 arm
             })
             .collect();
-        let clock = target.clock().map(|b| {
+        let clock = clock_rect.map(|b| {
             let overlay = new_overlay();
             overlay
                 .subsurface
@@ -201,13 +211,18 @@ impl Hud {
         }))
     }
 
+    pub fn has_clock(&self) -> bool {
+        self.clock.is_some()
+    }
+
     pub fn update(&mut self, seconds: Option<u64>) -> Result<()> {
-        if seconds == self.visible {
+        let next = seconds.map(|t| if self.clock.is_some() { t } else { 0 });
+        if next == self.visible {
             return Ok(());
         }
         let s = self.target.screen;
         let qh = self.queue.handle();
-        if let Some(t) = seconds {
+        if let Some(t) = next {
             if self.visible.is_none() {
                 // Stretch one premultiplied BGRA pixel per arm, never a full-screen bitmap.
                 for arm in &mut self.marks {
@@ -241,7 +256,7 @@ impl Hud {
                 && self.app.outputs[self.index].1.bounds() == Some(s),
             "recording output changed"
         );
-        self.visible = seconds;
+        self.visible = next;
         Ok(())
     }
 }
@@ -298,5 +313,40 @@ mod tests {
         let zero = clock_image(0).unwrap();
         assert_eq!((zero.width(), zero.height()), (208, 60));
         assert_ne!(zero.data(), clock_image(1).unwrap().data());
+    }
+
+    #[test]
+    fn hud_config_toggles_timer_and_corners_independently() {
+        let target = Target {
+            screen: IntRect::from_xywh(0, 0, 800, 500).unwrap(),
+            region: IntRect::from_xywh(80, 60, 400, 260).unwrap(),
+        };
+        let (corners, clock) = target.layout(HudConfig {
+            timer: true,
+            corners: true,
+        });
+        assert_eq!(corners.len(), 8);
+        assert!(clock.is_some());
+
+        let (corners, clock) = target.layout(HudConfig {
+            timer: true,
+            corners: false,
+        });
+        assert!(corners.is_empty());
+        assert!(clock.is_some());
+
+        let (corners, clock) = target.layout(HudConfig {
+            timer: false,
+            corners: true,
+        });
+        assert_eq!(corners.len(), 8);
+        assert!(clock.is_none());
+
+        let (corners, clock) = target.layout(HudConfig {
+            timer: false,
+            corners: false,
+        });
+        assert!(corners.is_empty());
+        assert!(clock.is_none());
     }
 }

@@ -2,9 +2,9 @@ use std::{ffi::OsString, io::IsTerminal};
 
 use anyhow::{Result, bail, ensure};
 
-use crate::bindings;
+use crate::config;
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
     Region,
     Full,
@@ -18,6 +18,7 @@ pub enum Command {
     Status,
     InitConfig,
     PrintConfig,
+    CheckConfig,
     Help,
     Version,
 }
@@ -38,6 +39,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command> {
         Some("--status") => Ok(Command::Status),
         Some("--init-config") => Ok(Command::InitConfig),
         Some("--print-config") => Ok(Command::PrintConfig),
+        Some("--check-config") => Ok(Command::CheckConfig),
         Some("-h" | "--help") => Ok(Command::Help),
         Some("-V" | "--version") => Ok(Command::Version),
         _ => bail!(
@@ -47,11 +49,14 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command> {
     }
 }
 
-pub fn usage(terminal: bool) -> String {
-    let color = terminal
+pub fn use_color(terminal: bool) -> bool {
+    terminal
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-        && std::env::var_os("TERM").is_none_or(|v| v != "dumb");
-    let (heading, flag, accent, reset) = if color {
+        && std::env::var_os("TERM").is_none_or(|v| v != "dumb")
+}
+
+pub fn usage(terminal: bool) -> String {
+    let (heading, flag, accent, reset) = if use_color(terminal) {
         ("\x1b[1;36m", "\x1b[32m", "\x1b[33m", "\x1b[0m")
     } else {
         ("", "", "", "")
@@ -67,13 +72,14 @@ pub fn usage(terminal: bool) -> String {
       {flag}--status{reset}        Print the recording state as JSON
       {flag}--init-config{reset}   Create a config file without overwriting existing edits
       {flag}--print-config{reset}  Print the default configuration
+      {flag}--check-config{reset}  Validate the configuration file
   {flag}-h, --help{reset}          Show this help
   {flag}-V, --version{reset}       Show the installed version
 
-Run either recording command again to stop and save to {accent}~/Videos/woom/{reset}.
+Run either recording command again to stop and save (default: {accent}~/Videos/woom/{reset}).
 Press {accent}?{reset} in Woom to see your active shortcuts."
     );
-    if let Some(path) = bindings::config_path() {
+    if let Some(path) = config::config_path() {
         help.push_str(&format!(
             "\n{heading}Config:{reset} {accent}{}{reset}",
             path.display()
@@ -98,6 +104,10 @@ fn screen_commands_are_unambiguous() {
         parse([OsString::from("--record-full")].into_iter()).unwrap(),
         Command::Record(Recording::Full)
     );
+    assert_eq!(
+        parse([OsString::from("--check-config")].into_iter()).unwrap(),
+        Command::CheckConfig
+    );
     assert!(
         parse(
             ["--record", "--record-full"]
@@ -107,4 +117,12 @@ fn screen_commands_are_unambiguous() {
         .is_err()
     );
     assert!(parse(["--record", "--region"].into_iter().map(OsString::from)).is_err());
+    assert!(
+        parse(
+            ["--check-config", "--print-config"]
+                .into_iter()
+                .map(OsString::from)
+        )
+        .is_err()
+    );
 }

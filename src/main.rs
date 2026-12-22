@@ -2,6 +2,7 @@ mod annotations;
 mod bindings;
 mod capture;
 mod cli;
+mod config;
 mod export;
 mod hud;
 mod input;
@@ -16,6 +17,7 @@ mod view;
 
 use std::{
     io::{self, IsTerminal, Write},
+    process::ExitCode,
     time::Instant,
 };
 
@@ -81,21 +83,31 @@ enum CopyAction {
     Exit,
 }
 
-fn main() -> Result<()> {
+fn dispatch() -> Result<ExitCode> {
     match cli::parse(std::env::args_os().skip(1))? {
-        Command::Freeze => session::run(Selection::Full),
-        Command::Region => session::run(Selection::Waiting),
-        Command::Record(mode) => recording::toggle(mode),
-        Command::Status => recording::status(),
-        Command::InitConfig => bindings::init_config(),
-        Command::PrintConfig => Ok(io::stdout().write_all(bindings::EXAMPLE.as_bytes())?),
-        Command::Help => {
-            println!("{}", cli::usage(io::stdout().is_terminal()));
-            Ok(())
+        Command::Freeze => session::run(Selection::Full)?,
+        Command::Region => session::run(Selection::Waiting)?,
+        Command::Record(mode) => recording::toggle(mode)?,
+        Command::Status => recording::status()?,
+        Command::InitConfig => config::init_config()?,
+        Command::PrintConfig => io::stdout().write_all(config::EXAMPLE.as_bytes())?,
+        Command::CheckConfig => {
+            if !config::check_config(io::stdout().is_terminal(), io::stderr().is_terminal())? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
-        Command::Version => {
-            println!("woom {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+        Command::Help => println!("{}", cli::usage(io::stdout().is_terminal())),
+        Command::Version => println!("woom {}", env!("CARGO_PKG_VERSION")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    match dispatch() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            ExitCode::FAILURE
         }
     }
 }

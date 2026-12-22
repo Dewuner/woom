@@ -10,7 +10,8 @@ if [[ ${1:-} == --gpu ]]; then renderer=gles2; fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HOME="$tmp" XDG_RUNTIME_DIR="$tmp" \
-    USER="$(whoami)" GIO_USE_VFS=local WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 \
+    XDG_CONFIG_HOME="$tmp/config" USER="$(whoami)" GIO_USE_VFS=local \
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 \
     WLR_RENDERER="$renderer" WLR_LIBINPUT_NO_DEVICES=1 dbus-run-session -- \
     bash -euo pipefail -s "$binary" "$pointer" <<'SESSION'
 cd "$HOME"
@@ -23,7 +24,7 @@ printf '%s\n' '#!/bin/sh' 'test "$*" = cursorpos && echo "$CURSOR"' > hyprctl
 printf '%s\n' '#!/bin/sh' 'echo "$*" >> notices' > notify-send
 chmod +x notify-send hyprctl
 export PATH="$HOME:$PATH" WAYLAND_DISPLAY=wayland-1
-timeout 45s sway -c "$HOME/sway.conf" &
+timeout 90s sway -c "$HOME/sway.conf" &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT
 for i in {1..100}; do
@@ -45,16 +46,16 @@ if [[ $WLR_RENDERER == pixman ]]; then
     cat > wl-screenrec <<'MOCK'
 #!/bin/bash
 set -eu
-echo "$*" >> calls
+printf '%s\n' "$*" >> calls
 [[ $* != *--no-damage* && $* != *--capture-backend* ]] || { echo "expected automatic backend selection" >&2; exit 1; }
-[[ ${@: -2:1} == -f && ${!#} == "$HOME"/Videos/woom/*.mp4 ]] || exit 2
+[[ ${@: -2:1} == -f && ${!#} == *.mp4 ]] || exit 2
 if [[ -e fail ]]; then exit 7; fi
 if [[ -e crash ]]; then
     trap 'echo partial > "${!#}"; touch child-stopped; exit 0' INT
     touch ready
     while :; do sleep 0.03; done
 fi
-trap 'touch saving; sleep 0.4; test ! -e notices; echo finished > "${!#}"; exit 0' INT
+trap 'touch saving; sleep 0.4; if [[ ! -e allow-notices ]]; then test ! -e notices; fi; echo finished > "${!#}"; exit 0' INT
 grim -o "HEADLESS-$TARGET" -s 1 first.png
 echo header > "${!#}"
 touch ready
@@ -63,7 +64,7 @@ MOCK
     chmod +x wl-screenrec
 fi
 
-wtype -s 23000 -k Escape &
+wtype -s 60000 -k Escape &
 keyboard=$!
 sleep 0.2
 for mode in 1 2 crash fail; do
@@ -116,7 +117,7 @@ for mode in 1 2 crash fail; do
             echo "PASS: recorder interrupted on owner death"
             continue
         fi
-        grep -F -- "--geometry=$geometry --max-fps 60 " calls
+        grep -F -- "--geometry=$geometry --max-fps 60 --bitrate 5000000B -f $HOME/Videos/woom/" calls
         [[ $(wc -l < calls) == "$TARGET" ]]
         rm ready
     fi
@@ -212,7 +213,6 @@ for mode in 1 2 crash fail; do
     kill "$bg"
     echo "PASS: HEADLESS-$TARGET live frame, region, single recorder, notification after save"
 done
-kill "$keyboard"
 if [[ $WLR_RENDERER == pixman ]]; then
     kill "$bg"
     rm fail crash notices
@@ -251,7 +251,7 @@ for TARGET in 1 2; do
     file=$(sed -n 's/^.*录屏已保存到 //p' notices)
     [[ $file == "$HOME"/Videos/woom/*.mp4 && -s $file ]]
     if [[ $WLR_RENDERER == pixman ]]; then
-        grep -F -- "--output=HEADLESS-$TARGET --max-fps 60 " calls
+        grep -F -- "--output=HEADLESS-$TARGET --max-fps 60 --bitrate 5000000B -f $HOME/Videos/woom/" calls
         grep -qx finished "$file"
     else
         actual=$(ffprobe -v error -show_entries stream=width,height -of csv=p=0:s=x "$file")
@@ -261,4 +261,252 @@ for TARGET in 1 2; do
     kill "$bg"
     echo "PASS: HEADLESS-$TARGET full $dimensions, no overlay, stopped via $stop"
 done
+
+mkdir -p "$XDG_CONFIG_HOME/woom"
+cfg="$XDG_CONFIG_HOME/woom/config.toml"
+
+if [[ $WLR_RENDERER == pixman ]]; then
+    # 1. Config isolation, spaces in path, custom template, snapshot under mid-recording corruption.
+    cat > "$cfg" <<'TOML'
+[keybindings]
+line = "A"
+
+[recording]
+directory = "~/my clips/sub dir"
+filename = "Woom-{mode}-{date}_{time}"
+max_fps = 30
+codec = "h264"
+bitrate_mbps = 20
+capture_cursor = false
+notify_on_save = false
+TOML
+    export TARGET=2
+    export CURSOR='960, 96'
+    wtype -s 400 -k Escape -s 100 &
+    esc_k=$!
+    sleep 0.1
+    timeout 3s "$1" --record
+    wait "$esc_k"
+    [[ ! -e "$HOME/my clips" && ! -e notices ]]
+    echo "PASS: Esc cancel with custom directory does not create directory"
+
+    rm -f calls
+    swaybg -c '#0000ff' &
+    bg=$!
+    sleep 0.2
+    WAYLAND_DEBUG=client env --default-signal=INT "$1" --record 2>client.log &
+    owner=$!
+    for i in {1..100}; do
+        if grep -q 'wl_keyboard@.*\.enter,' client.log; then break; fi
+        sleep 0.02
+    done
+    grep -q 'wl_keyboard@.*\.enter,' client.log || { tail client.log; exit 1; }
+    RECORD=1 "$2" --ignored
+    for i in {1..100}; do [[ -e ready ]] && break; sleep 0.02; done
+    [[ -e ready ]] || { tail client.log; exit 1; }
+    rm ready
+    for i in {1..50}; do
+        if [[ $("$1" --status | jq -r .state) == recording ]]; then break; fi
+        sleep 0.04
+    done
+    # Corrupt config while recording; active recording and stop must still use startup snapshot.
+    printf '[recording]\nmax_fps = 999\n' > "$cfg"
+    "$1" --status | jq -e '.state == "recording"'
+    timeout 2s "$1" --record-full
+    wait "$owner" || { tail -30 client.log; exit 1; }
+    [[ ! -e notices ]]
+    grep -F -- "--geometry=880,60 401x261 --max-fps 30 --bitrate 2500000B --codec avc --no-cursor -f $HOME/my clips/sub dir/Woom-region-" calls
+    saved=("$HOME/my clips/sub dir"/Woom-region-*.mp4)
+    [[ ${#saved[@]} == 1 && -s ${saved[0]} ]]
+    grep -qx finished "${saved[0]}"
+    # Next recording must fail against the corrupted config and send a plain-text error notice.
+    if "$1" --record-full 2>bad.err; then exit 1; fi
+    grep -q 'recording.max_fps' bad.err
+    grep -q '录屏失败：' notices
+    ! grep -q $'\x1b' notices
+    rm notices bad.err
+    # Freeze mode must stay unaffected by a bad [recording] section when TOML syntax is valid.
+    cat > "$cfg" <<'TOML'
+[keybindings]
+line = "T"
+[recording]
+max_fps = 999
+TOML
+    timeout 3s "$1" 2>freeze.err &
+    demo=$!
+    sleep 0.3
+    wtype -k Escape -s 100
+    wait "$demo"
+    ! grep -q 'Using default shortcuts' freeze.err
+    rm freeze.err
+    kill "$bg"
+    echo "PASS: config snapshot, mid-recording corruption, section isolation, quiet save"
+
+    # 2. Mid-recording config deletion, fixed filename collision, codecs, unwritable directory, failure notice when notify_on_save=false.
+    cat > "$cfg" <<'TOML'
+[recording]
+directory = "~/fixed out"
+filename = "demo"
+codec = "hevc"
+bitrate_mbps = 10
+notify_on_save = true
+TOML
+    rm -f calls
+    swaybg -c '#0000ff' &
+    bg=$!
+    sleep 0.2
+    export CURSOR='800, 100'
+    "$1" --record-full 2>client.log &
+    owner=$!
+    for i in {1..100}; do [[ -e ready ]] && break; sleep 0.02; done
+    rm ready
+    for i in {1..50}; do
+        if [[ $("$1" --status | jq -r .state) == recording ]]; then break; fi
+        sleep 0.04
+    done
+    rm "$cfg"
+    "$1" --status | jq -e '.state == "recording"'
+    timeout 2s "$1" --record
+    wait "$owner"
+    grep -F -- "--output=HEADLESS-2 --max-fps 60 --bitrate 1250000B --codec hevc -f $HOME/fixed out/demo.mp4" calls
+    grep -q "录屏已保存到 $HOME/fixed out/demo.mp4" notices
+    rm notices
+
+    # Second run with same static filename must append -1 without overwriting.
+    cat > "$cfg" <<'TOML'
+[recording]
+directory = "~/fixed out"
+filename = "demo"
+codec = "av1"
+notify_on_save = false
+TOML
+    rm -f calls
+    "$1" --record-full 2>client.log &
+    owner=$!
+    for i in {1..100}; do [[ -e ready ]] && break; sleep 0.02; done
+    rm ready
+    for i in {1..50}; do
+        if [[ $("$1" --status | jq -r .state) == recording ]]; then break; fi
+        sleep 0.04
+    done
+    timeout 2s "$1" --record-full
+    wait "$owner"
+    [[ ! -e notices && -s "$HOME/fixed out/demo.mp4" && -s "$HOME/fixed out/demo-1.mp4" ]]
+    grep -F -- "--codec av1 -f $HOME/fixed out/demo-1.mp4" calls
+
+    # Failure still notifies even when notify_on_save = false.
+    touch fail
+    if "$1" --record-full 2>/dev/null; then exit 1; fi
+    grep -q '录屏失败：' notices
+    rm fail notices
+
+    # Unwritable directory (blocked by regular file) fails and notifies.
+    touch "$HOME/not-a-dir"
+    cat > "$cfg" <<TOML
+[recording]
+directory = "$HOME/not-a-dir"
+notify_on_save = false
+TOML
+    if "$1" --record-full 2>/dev/null; then exit 1; fi
+    grep -q '录屏失败：' notices
+    rm notices "$HOME/not-a-dir"
+    kill "$bg"
+    echo "PASS: config deletion, filename collisions, codecs, error notices, unwritable dir"
+
+    # 3. Remaining three HUD switch combinations and snapshot hiding.
+    export TARGET=2
+    export CURSOR='960, 96'
+    swaybg -c '#0000ff' &
+    bg=$!
+    sleep 0.2
+    for combo in "true:false" "false:true" "false:false"; do
+        timer=${combo%:*}
+        corners=${combo#*:}
+        cat > "$cfg" <<TOML
+[recording]
+notify_on_save = false
+[recording.hud]
+timer = $timer
+corners = $corners
+TOML
+        WAYLAND_DEBUG=client env --default-signal=INT "$1" --record 2>client.log &
+        owner=$!
+        for i in {1..100}; do
+            if grep -q 'wl_keyboard@.*\.enter,' client.log; then break; fi
+            sleep 0.02
+        done
+        RECORD=1 "$2" --ignored
+        for i in {1..100}; do [[ -e ready ]] && break; sleep 0.02; done
+        rm ready
+        for i in {1..50}; do
+            if [[ $("$1" --status | jq -r .state) == recording ]]; then break; fi
+            sleep 0.04
+        done
+        sleep 0.1
+        grim -o "HEADLESS-2" -s 1 hud.png
+        if [[ $combo == "true:false" ]]; then
+            [[ $(magick hud.png -format '%[fx:p{243,33}.r>0.7 && p{75,55}.b>0.9]' info:) == 1 ]]
+        elif [[ $combo == "false:true" ]]; then
+            [[ $(magick hud.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.r>0.45]' info:) == 1 ]]
+        else
+            [[ $(magick hud.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.b>0.9]' info:) == 1 ]]
+            ! grep -q 'woom-recording-hud' client.log
+        fi
+        # Frozen snapshot must always hide any active HUD elements.
+        timeout 3s "$1" &
+        demo=$!
+        sleep 0.3
+        grim -o "HEADLESS-2" -s 1 frozen.png
+        [[ $(magick frozen.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.b>0.9]' info:) == 1 ]]
+        wtype -k Escape -s 100
+        wait "$demo"
+        if [[ $combo == "false:true" ]]; then
+            sleep 0.15
+            grim -o "HEADLESS-2" -s 1 restored.png
+            [[ $(magick restored.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.r>0.45]' info:) == 1 ]]
+        fi
+        timeout 2s "$1" --record
+        wait "$owner"
+        echo "PASS: HUD combo timer=$timer corners=$corners"
+    done
+    kill "$bg"
+else
+    # GPU mode: verify custom directory, filename template, max_fps, bitrate, cursor off, and quiet save.
+    cat > "$cfg" <<'TOML'
+[recording]
+directory = "~/custom clips"
+filename = "Woom-{mode}-{date}_{time}"
+max_fps = 30
+bitrate_mbps = 20
+capture_cursor = false
+notify_on_save = false
+TOML
+    export CURSOR='800, 100'
+    swaybg -c '#0000ff' &
+    bg=$!
+    sleep 0.2
+    "$1" --record-full 2>client.log &
+    owner=$!
+    for i in {1..80}; do
+        if [[ -S woom-record-$WAYLAND_DISPLAY.sock ]] &&
+            [[ $("$1" --status | jq -r .state) == recording ]]; then break; fi
+        sleep 0.05
+    done
+    "$1" --status | jq -e '.state == "recording"' || { tail -30 client.log; exit 1; }
+    kill "$bg"
+    swaybg -c '#00ff00' &
+    bg=$!
+    sleep 0.4
+    timeout 2s "$1" --record
+    wait "$owner" || { tail -30 client.log; exit 1; }
+    [[ ! -e notices ]]
+    files=("$HOME/custom clips"/Woom-full-*.mp4)
+    [[ ${#files[@]} == 1 && -s ${files[0]} ]]
+    actual=$(ffprobe -v error -show_entries stream=width,height -of csv=p=0:s=x "${files[0]}")
+    [[ $actual == 640x480 ]] || { echo "Expected 640x480, got $actual"; exit 1; }
+    kill "$bg"
+    echo "PASS: GPU custom config (30fps, 20Mbps, custom dir/filename, no cursor, quiet save)"
+fi
+
+kill "$keyboard" 2>/dev/null || true
 SESSION

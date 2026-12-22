@@ -1,16 +1,17 @@
-# Woom reads this file at startup. Press ? to see your active shortcuts.
-# Change a value below, save, then reopen Woom. Omitted keys use defaults.
-# Example: change line to "T" and arrow to "G".
-# Use A-Z, 0, 7, 8 or 9 (physical US layout, case-insensitive).
+# Woom reads this file at startup (and when starting a new recording).
+# Press ? in Woom to see your active shortcuts.
+# Omitted keys use defaults. Run "woom --check-config" to validate this file.
+#
+# Keybindings use A-Z, 0, 7, 8 or 9 (physical US layout, case-insensitive).
 # Esc, Shift+/, colors 1-6 and left/right mouse buttons are fixed.
 
 [keybindings]
 
 # Drawing: hold the key and drag with the right mouse button.
 arrow = "A"
-line = "D"       # Shift snaps lines and arrows to 45-degree steps
+line = "D"         # Shift snaps lines and arrows to 45-degree steps
 rectangle = "R"
-ellipse = "C"    # Shift draws a circle
+ellipse = "C"      # Shift draws a circle
 stroke_width = "W" # Hold and scroll to adjust, middle-click to reset
 
 # Editing: for ctrl_* enter only the key pressed with Ctrl.
@@ -22,15 +23,66 @@ ctrl_redo = "R"
 region = "S"
 
 # The following actions also accept Tab, Space and Enter.
-reset = "0"         # Reset the view
-cursor = "Tab"      # Cycle cursor style
-spotlight = "F"     # Toggle the spotlight
-lock = "Space"      # Lock or unlock its position
+reset = "0"       # Reset the view
+cursor = "Tab"    # Cycle cursor style
+spotlight = "F"   # Toggle the spotlight
+lock = "Space"    # Lock or unlock its position
 
 # Copy shortcuts accept one name or a list. The first keyboard key and
 # middle-click gestures appear in help. Extra keys work as alternatives.
 copy = ["E", "Shift+MouseMiddle"] # Copy and keep editing
-copy_exit = ["Q", "MouseMiddle"] # Copy and exit on success
+copy_exit = ["Q", "MouseMiddle"]  # Copy and exit on success
 
 [drawing]
-stroke_width = 100 # Initial width in percent (25 to 300)
+
+# Initial stroke width in percent (25-300, default 100).
+stroke_width = 100
+
+# Recording
+# Changes apply to the next recording. Omitted keys use defaults.
+
+[recording]
+
+# Save videos here. Use an absolute path or a path starting with ~/.
+# Woom creates missing directories. The default is ~/Videos/woom.
+directory = "~/Videos/woom"
+
+# File name without the extension. Woom adds .mp4 automatically.
+# {date} = 2026-12-22, {time} = 15-30-00, {mode} = region or full.
+# Example: "Woom-{mode}-{date}_{time}".
+# The default keeps the original date and time format.
+filename = "{date}_{time}"
+
+# Frame rate limit in FPS (1-240, default 60).
+# Try 30 for tutorials or 60 for smoother motion.
+# Static scenes may produce fewer frames.
+max_fps = 60
+
+# Video codec. Hardware support varies by GPU and driver.
+# "auto" lets the recorder choose (default).
+# "h264" offers broad playback support.
+# "hevc" and "av1" can reduce file size on supported hardware.
+codec = "auto"
+
+# Target video bitrate in Mbps (1-500, default 40).
+# Higher values generally preserve more detail and increase file size.
+# At 20 Mbps, one minute of continuous motion is up to about 150 MB
+# (static screens are usually much smaller).
+bitrate_mbps = 40
+
+# Capture the desktop pointer (default true).
+capture_cursor = true
+
+# Show a desktop notification after saving (default true).
+# Recording errors are always reported.
+notify_on_save = true
+
+# Region indicators stay outside the recorded area.
+# Full-screen recording always hides both indicators.
+[recording.hud]
+
+# Show elapsed time when space permits (default true).
+timer = true
+
+# Mark the corners of the selected region (default true).
+corners = true

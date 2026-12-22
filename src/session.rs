@@ -37,7 +37,11 @@ pub fn pick_recording() -> Result<Option<Target>> {
 
 fn freeze(selection: Selection, picking_recording: bool) -> Result<Option<Target>> {
     let mut app = App {
-        bindings: bindings::Bindings::load(),
+        bindings: if picking_recording {
+            bindings::Bindings::default()
+        } else {
+            bindings::Bindings::load()
+        },
         selection,
         picking_recording,
         ..Default::default()

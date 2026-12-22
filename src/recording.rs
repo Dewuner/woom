@@ -1,7 +1,6 @@
 mod control;
 
 use std::{
-    env,
     fs::{self, File},
     io::{ErrorKind, IsTerminal, Read},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -20,6 +19,7 @@ use rustix::{
 
 use crate::{
     cli::Recording,
+    config::{self, RecordingConfig},
     hud::{Hud, Target},
     output, session,
 };
@@ -37,23 +37,36 @@ enum Source {
     Output(String),
 }
 
+struct Saved {
+    path: PathBuf,
+    notify: bool,
+}
+
+fn notify(message: &str) {
+    let _ = Command::new("notify-send")
+        .args(["-a", "Woom", "Woom", message])
+        .status();
+}
+
 pub fn toggle(mode: Recording) -> Result<()> {
     let result = run(mode);
-    let message = match &result {
+    match &result {
         Ok(None) => return Ok(()),
-        Ok(Some(path)) => format!("录屏已保存到 {}", path.display()),
-        Err(e) => format!("录屏失败：{e:#}"),
-    };
-    let _ = Command::new("notify-send")
-        .args(["-a", "Woom", "Woom", &message])
-        .status();
+        Ok(Some(saved)) => {
+            if saved.notify {
+                notify(&format!("录屏已保存到 {}", saved.path.display()));
+            }
+        }
+        Err(e) => notify(&format!("录屏失败：{}", config::short_error_summary(e))),
+    }
     result.map(drop)
 }
 
-fn run(mode: Recording) -> Result<Option<PathBuf>> {
+fn run(mode: Recording) -> Result<Option<Saved>> {
     let Some(_lock) = control::acquire()? else {
         return Ok(None);
     };
+    let config = RecordingConfig::load()?;
     let source = match mode {
         Recording::Region => match session::pick_recording()? {
             Some(target) => Source::Region(target),
@@ -62,13 +75,18 @@ fn run(mode: Recording) -> Result<Option<PathBuf>> {
         Recording::Full => Source::Output(output::cursor_output_name()?),
     };
     let mut control = Control::bind()?;
-    record(source, &mut control).map(Some)
+    let path = record(mode, source, &mut control, &config)?;
+    Ok(Some(Saved {
+        path,
+        notify: config.notify_on_save,
+    }))
 }
 
-fn output_file(dir: &Path, timestamp: &str) -> Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let mut path = dir.join(format!("{timestamp}.mp4"));
-    let mut suffix = 1;
+fn output_file(dir: &Path, stem: &str) -> Result<PathBuf> {
+    fs::create_dir_all(dir)
+        .with_context(|| format!("cannot create recording directory {}", dir.display()))?;
+    let mut path = dir.join(format!("{stem}.mp4"));
+    let mut suffix = 1u32;
     loop {
         match File::options()
             .write(true)
@@ -78,24 +96,29 @@ fn output_file(dir: &Path, timestamp: &str) -> Result<PathBuf> {
         {
             Ok(_) => return Ok(path),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                path = dir.join(format!("{timestamp}-{suffix}.mp4"));
-                suffix += 1;
+                path = dir.join(format!("{stem}-{suffix}.mp4"));
+                suffix = suffix
+                    .checked_add(1)
+                    .context("too many recordings with the same name")?;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("cannot create {}", path.display()));
+            }
         }
     }
 }
 
-fn record(source: Source, control: &mut Control) -> Result<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME").context("missing HOME")?);
-    ensure!(home.is_absolute(), "invalid HOME");
-    let date = Command::new("date").arg("+%Y-%m-%d_%H-%M-%S").output()?;
-    ensure!(date.status.success(), "date failed");
-    let path = output_file(
-        &home.join("Videos/woom"),
-        std::str::from_utf8(&date.stdout)?.trim(),
-    )?;
-    let result = capture(source, control, &path);
+fn record(
+    mode: Recording,
+    source: Source,
+    control: &mut Control,
+    config: &RecordingConfig,
+) -> Result<PathBuf> {
+    let dir = config.resolve_directory()?;
+    let (date, time) = config::local_date_time()?;
+    let stem = config.render_filename(&date, &time, mode);
+    let path = output_file(&dir, &stem)?;
+    let result = capture(source, control, &path, config);
     let metadata = path.metadata();
     if metadata.as_ref().is_ok_and(|m| m.len() == 0) {
         let _ = fs::remove_file(&path);
@@ -108,7 +131,12 @@ fn record(source: Source, control: &mut Control) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn capture(source: Source, control: &mut Control, path: &Path) -> Result<()> {
+fn capture(
+    source: Source,
+    control: &mut Control,
+    path: &Path,
+    config: &RecordingConfig,
+) -> Result<()> {
     let mut cmd = Command::new("wl-screenrec");
     let hud = match source {
         Source::Output(name) => {
@@ -124,7 +152,7 @@ fn capture(source: Source, control: &mut Control, path: &Path) -> Result<()> {
                 area.width(),
                 area.height()
             ));
-            Hud::new(target).unwrap_or_else(|e| {
+            Hud::new(target, config.hud).unwrap_or_else(|e| {
                 eprintln!("Woom: recording HUD unavailable: {e:#}");
                 None
             })
@@ -137,8 +165,9 @@ fn capture(source: Source, control: &mut Control, path: &Path) -> Result<()> {
     {
         return Err(std::io::Error::last_os_error().into());
     }
-    // Let wl-screenrec negotiate the backend. Hyprland's wlr path can offer only AR24.
-    cmd.args(["--max-fps", "60", "-f"])
+    // Let wl-screenrec negotiate the capture backend. Hyprland's wlr path can offer only AR24.
+    cmd.args(config.backend_args())
+        .arg("-f")
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -206,6 +235,10 @@ impl Progress {
         self.started.map_or(0, |t| t.elapsed().as_secs())
     }
 
+    fn needs_timer_tick(&self) -> bool {
+        self.hud.as_ref().is_some_and(Hud::has_clock)
+    }
+
     fn json(&self) -> String {
         if self.saving {
             r#"{"state":"saving"}"#.into()
@@ -242,12 +275,13 @@ fn wait_for_stop(
             progress.display(Some(progress.seconds()));
         }
         let interval = match progress.started {
-            None if !progress.saving => Duration::from_millis(80),
-            Some(t) if !progress.saving => {
-                Duration::from_millis(1000 - (t.elapsed().as_millis() % 1000) as u64)
-            }
-            _ => Duration::from_secs(1),
+            None if !progress.saving => Some(Duration::from_millis(80)),
+            Some(t) if !progress.saving && progress.needs_timer_tick() => Some(
+                Duration::from_millis(1000 - (t.elapsed().as_millis() % 1000) as u64),
+            ),
+            _ => None,
         };
+        let timeout = interval.map(TryInto::try_into).transpose()?;
         let mut fds = vec![
             PollFd::new(&control.listener, PollFlags::IN),
             PollFd::new(&pid, PollFlags::IN),
@@ -258,7 +292,7 @@ fn wait_for_stop(
                 .iter()
                 .map(|s| PollFd::new(s, PollFlags::IN)),
         );
-        match poll(&mut fds, Some(&interval.try_into()?)) {
+        match poll(&mut fds, timeout.as_ref()) {
             Err(Errno::INTR) => (),
             Err(e) => return Err(e.into()),
             Ok(_) => (),
@@ -285,12 +319,14 @@ fn wait_for_stop(
 
 #[test]
 fn same_second_recordings_preserve_previous_files() {
-    let dir = env::temp_dir().join(format!("woom-record-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("woom-record-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let first = output_file(&dir, "2026-12-22_12-00-00").unwrap();
     fs::write(&first, b"first").unwrap();
     let second = output_file(&dir, "2026-12-22_12-00-00").unwrap();
     assert_eq!(second, dir.join("2026-12-22_12-00-00-1.mp4"));
+    let third = output_file(&dir, "2026-12-22_12-00-00").unwrap();
+    assert_eq!(third, dir.join("2026-12-22_12-00-00-2.mp4"));
     assert_eq!(fs::read(first).unwrap(), b"first");
     fs::remove_dir_all(dir).unwrap();
 }

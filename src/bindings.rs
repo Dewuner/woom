@@ -1,11 +1,20 @@
-use crate::{App, CopyAction, Selection, annotations::Width, panel::Panel, view};
-use anyhow::{Context, Result, bail};
+use crate::{
+    App, CopyAction, Selection,
+    annotations::Width,
+    config::{
+        self, Diagnostic, EXAMPLE, check_top_level, describe_value, format_diagnostics,
+        parse_int_in_range,
+    },
+    panel::Panel,
+    view,
+};
 use std::{
-    env, fs,
-    io::Write,
-    path::PathBuf,
+    collections::BTreeMap,
+    fs,
+    ops::Range,
     time::{Duration, Instant},
 };
+use toml::de::{DeTable, DeValue};
 
 // Linux evdev codes also index the rows of assets/keys.svg.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,31 +68,70 @@ pub enum Trigger {
     Middle { shift: bool },
 }
 
-fn copy_triggers(name: &str, value: &toml::Value) -> Result<Vec<Trigger>> {
-    let values = match value {
-        toml::Value::Array(list) if list.is_empty() => bail!("{name} cannot be empty"),
-        toml::Value::Array(list) => list.as_slice(),
-        single => std::slice::from_ref(single),
-    };
+fn copy_triggers(
+    name: &str,
+    value: &DeValue<'_>,
+    span: Range<usize>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Vec<Trigger>> {
+    let full = format!("keybindings.{name}");
     let mut triggers = Vec::new();
-    for value in values {
-        let label = value
-            .as_str()
-            .with_context(|| format!("{name} expects a key name or a list of names"))?;
+    let mut push_one = |item: &DeValue<'_>, item_span: Range<usize>| -> bool {
+        let Some(label) = item.as_str() else {
+            diagnostics.push(Diagnostic::new(
+                Some(item_span),
+                Some(full.clone()),
+                format!(
+                    "expected a key name or a list of names, got {}",
+                    describe_value(item)
+                ),
+            ));
+            return false;
+        };
         let trigger = match label.to_ascii_lowercase().as_str() {
             "mousemiddle" => Trigger::Middle { shift: false },
             "shift+mousemiddle" => Trigger::Middle { shift: true },
-            _ => Trigger::Keyboard(
-                Key::parse(label)
-                    .with_context(|| format!("unsupported shortcut {label:?} for {name}"))?,
-            ),
+            _ => match Key::parse(label) {
+                Some(key) => Trigger::Keyboard(key),
+                None => {
+                    diagnostics.push(Diagnostic::new(
+                        Some(item_span),
+                        Some(full.clone()),
+                        format!("unsupported shortcut {label:?} for {name}"),
+                    ));
+                    return false;
+                }
+            },
         };
         if triggers.contains(&trigger) {
-            bail!("duplicate shortcut {label:?} in {name}");
+            diagnostics.push(Diagnostic::new(
+                Some(item_span),
+                Some(full.clone()),
+                format!("duplicate shortcut {label:?} in {name}"),
+            ));
+            return false;
         }
         triggers.push(trigger);
+        true
+    };
+    let mut ok = true;
+    match value {
+        DeValue::Array(list) if list.is_empty() => {
+            diagnostics.push(Diagnostic::new(
+                Some(span),
+                Some(full),
+                format!("{name} cannot be empty"),
+            ));
+            return None;
+        }
+        DeValue::Array(list) => {
+            for item in list {
+                ok &= push_one(item.get_ref(), item.span());
+            }
+        }
+        single => ok &= push_one(single, span),
     }
-    Ok(triggers)
+    ok.then_some(triggers)
 }
 
 #[derive(PartialEq)]
@@ -106,194 +154,345 @@ pub struct Bindings {
     pub copy_exit: Vec<Trigger>,
 }
 
-pub const EXAMPLE: &str = include_str!("../assets/config.example.toml");
+const SINGLE_KEY_ACTIONS: [&str; 12] = [
+    "arrow",
+    "line",
+    "rectangle",
+    "ellipse",
+    "spotlight",
+    "lock",
+    "cursor",
+    "reset",
+    "undo",
+    "ctrl_undo",
+    "ctrl_redo",
+    "region",
+];
 
-pub fn config_path() -> Option<PathBuf> {
-    let dir = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .filter(|h| !h.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        });
-    Some(dir?.join("woom/config.toml"))
-}
-
-pub fn init_config() -> Result<()> {
-    let path = config_path().context("set XDG_CONFIG_HOME or HOME to create a config file")?;
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let mut file = fs::File::create_new(&path).with_context(|| {
-        format!(
-            "cannot create {} (existing files are never overwritten)",
-            path.display()
-        )
-    })?;
-    file.write_all(EXAMPLE.as_bytes())
-        .with_context(|| format!("cannot write {}", path.display()))?;
-    println!(
-        "Created {}. Edit it and reopen Woom to apply changes.",
-        path.display()
-    );
-    Ok(())
-}
+const KNOWN_KEYBINDINGS: [&str; 15] = [
+    "arrow",
+    "line",
+    "rectangle",
+    "ellipse",
+    "stroke_width",
+    "spotlight",
+    "lock",
+    "cursor",
+    "reset",
+    "undo",
+    "ctrl_undo",
+    "ctrl_redo",
+    "region",
+    "copy",
+    "copy_exit",
+];
 
 impl Bindings {
     pub fn load() -> Self {
-        let Some(path) = config_path() else {
+        let Some(path) = config::config_path() else {
             return Self::default();
         };
-        let result = match fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text),
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                eprintln!("Woom: {}: {e}. Using default shortcuts.", path.display());
+                return Self::default();
+            }
         };
-        result.unwrap_or_else(|e| {
-            eprintln!("Woom: {}: {e:#}. Using default shortcuts.", path.display());
-            Self::default()
+        match Self::parse_diagnostics(&text) {
+            Ok(bindings) => bindings,
+            Err(diags) => {
+                eprintln!(
+                    "Woom: {}\nUsing default shortcuts.",
+                    format_diagnostics(&path, &text, &diags, false)
+                );
+                Self::default()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        Self::parse_diagnostics(text).map_err(|diags| {
+            let msg = diags
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+                .join("; ");
+            anyhow::anyhow!("{msg}")
         })
     }
 
-    fn parse(text: &str) -> Result<Self> {
-        let mut root = text.parse::<toml::Table>()?;
-        let section = root.remove("keybindings");
-        let drawing = root.remove("drawing");
-        if let Some(name) = root.keys().next() {
-            bail!("unknown setting {name}");
-        }
-        let mut bindings = match section {
-            None => Self::default(),
-            Some(toml::Value::Table(keys)) => Self::from_table(keys)?,
-            _ => bail!("expected a [keybindings] table"),
+    fn parse_diagnostics(text: &str) -> std::result::Result<Self, Vec<Diagnostic>> {
+        let root = match DeTable::parse(text) {
+            Ok(root) => root,
+            Err(err) => return Err(vec![Diagnostic::from_toml_error(err)]),
         };
-        if let Some(mut drawing) = drawing {
-            let settings = drawing
-                .as_table_mut()
-                .context("expected a [drawing] table")?;
-            if let Some(value) = settings.remove("stroke_width") {
-                let n = value
-                    .as_integer()
-                    .and_then(|n| u16::try_from(n).ok())
-                    .filter(|n| (Width::MIN..=Width::MAX).contains(n))
-                    .context("drawing.stroke_width must be an integer from 25 to 300")?;
-                bindings.initial_width = Width(n);
-            }
-            if let Some(name) = settings.keys().next() {
-                bail!("unknown drawing setting {name}");
-            }
+        let mut diagnostics = Vec::new();
+        check_top_level(root.get_ref(), &mut diagnostics);
+        let bindings = validate_sections(root.get_ref(), &mut diagnostics);
+        if diagnostics.is_empty() {
+            Ok(bindings.unwrap_or_default())
+        } else {
+            Err(diagnostics)
         }
-        Ok(bindings)
     }
 
-    fn from_table(overrides: toml::Table) -> Result<Self> {
-        let mut defaults = EXAMPLE.parse::<toml::Table>()?;
-        let keys = defaults["keybindings"]
-            .as_table_mut()
-            .context("missing built-in keybindings")?;
+    fn from_table(overrides: &DeTable<'_>, diagnostics: &mut Vec<Diagnostic>) -> Option<Self> {
+        let before = diagnostics.len();
+        let default_root = DeTable::parse(EXAMPLE).expect("valid built-in config");
+        let default_keys = default_root
+            .get_ref()
+            .get("keybindings")
+            .and_then(|v| v.get_ref().as_table())
+            .expect("missing built-in keybindings");
+
+        for (key, _) in overrides {
+            let name = key.get_ref().as_ref();
+            if !KNOWN_KEYBINDINGS.contains(&name) {
+                diagnostics.push(Diagnostic::new(
+                    Some(key.span()),
+                    Some(format!("keybindings.{name}")),
+                    format!("unknown shortcut {name}"),
+                ));
+            }
+        }
+
         let default_width = !overrides.contains_key("stroke_width");
         let default_copy = !overrides.contains_key("copy");
         let default_exit = !overrides.contains_key("copy_exit");
-        keys.extend(overrides);
-        let mut used = Vec::new();
-        let mut bind = |name: &'static str| -> Result<Key> {
-            let value = keys
-                .remove(name)
-                .with_context(|| format!("missing default for {name}"))?;
-            let label = value
-                .as_str()
-                .with_context(|| format!("{name} must be a key name in quotes"))?;
-            let key = Key::parse(label)
-                .with_context(|| format!("unsupported key {label:?} for {name}"))?;
+
+        let lookup = |name: &str| -> (&DeValue<'_>, Option<Range<usize>>) {
+            if let Some(entry) = overrides.get(name) {
+                (entry.get_ref(), Some(entry.span()))
+            } else {
+                let entry = default_keys.get(name).expect("missing built-in default");
+                (entry.get_ref(), None)
+            }
+        };
+
+        let mut used: Vec<(Key, bool, &'static str)> = Vec::new();
+        let mut bound = BTreeMap::new();
+        let mut bind = |name: &'static str| -> Option<Key> {
+            let (value, span) = lookup(name);
+            let full = format!("keybindings.{name}");
+            let Some(label) = value.as_str() else {
+                diagnostics.push(Diagnostic::new(
+                    span,
+                    Some(full),
+                    format!(
+                        "{name} must be a key name in quotes, got {}",
+                        describe_value(value)
+                    ),
+                ));
+                return None;
+            };
+            let Some(key) = Key::parse(label) else {
+                diagnostics.push(Diagnostic::new(
+                    span,
+                    Some(full),
+                    format!("unsupported key {label:?} for {name}"),
+                ));
+                return None;
+            };
             // Chords and mouse combinations have room for one narrow key.
             if key.width() > 24 && !matches!(name, "cursor" | "lock" | "reset" | "spotlight") {
-                bail!("{name} needs a single letter or digit");
+                diagnostics.push(Diagnostic::new(
+                    span,
+                    Some(full),
+                    format!("{name} needs a single letter or digit"),
+                ));
+                return None;
             }
             let ctrl = name.starts_with("ctrl_");
             if let Some((_, _, other)) = used.iter().find(|&&(k, c, _)| k == key && c == ctrl) {
-                bail!("{name} and {other} both use {label}");
+                diagnostics.push(Diagnostic::new(
+                    span,
+                    Some(full),
+                    format!("{name} and {other} both use {label}"),
+                ));
+                return None;
             }
             used.push((key, ctrl, name));
-            Ok(key)
+            Some(key)
         };
+
+        for name in SINGLE_KEY_ACTIONS {
+            if let Some(key) = bind(name) {
+                bound.insert(name, key);
+            }
+        }
         // Older configs may use W for a tool or copy. An implicit shortcut yields to those.
-        let mut result = Self {
-            initial_width: Width::default(),
-            arrow: bind("arrow")?,
-            line: bind("line")?,
-            rectangle: bind("rectangle")?,
-            ellipse: bind("ellipse")?,
-            spotlight: bind("spotlight")?,
-            lock: bind("lock")?,
-            cursor: bind("cursor")?,
-            reset: bind("reset")?,
-            undo: bind("undo")?,
-            ctrl_undo: bind("ctrl_undo")?,
-            ctrl_redo: bind("ctrl_redo")?,
-            region: bind("region")?,
-            stroke_width: if default_width {
-                None
-            } else {
-                Some(bind("stroke_width")?)
-            },
-            copy: copy_triggers("copy", &keys.remove("copy").context("missing copy")?)?,
-            copy_exit: copy_triggers(
-                "copy_exit",
-                &keys.remove("copy_exit").context("missing copy_exit")?,
-            )?,
+        let mut stroke_width = if default_width {
+            None
+        } else {
+            bind("stroke_width")
         };
-        // Older partial configs may already use E or Q for another action.
+
+        let (copy_val, copy_span) = lookup("copy");
+        let mut copy = copy_triggers(
+            "copy",
+            copy_val,
+            copy_span.clone().unwrap_or(0..0),
+            diagnostics,
+        );
+        let (exit_val, exit_span) = lookup("copy_exit");
+        let mut copy_exit = copy_triggers(
+            "copy_exit",
+            exit_val,
+            exit_span.clone().unwrap_or(0..0),
+            diagnostics,
+        );
+
         let owner = |trigger: &Trigger| {
             used.iter().find_map(|&(key, ctrl, name)| {
                 (!ctrl && *trigger == Trigger::Keyboard(key)).then_some(name)
             })
         };
-        if default_width {
-            let key = keys
-                .remove("stroke_width")
-                .and_then(|v| Key::parse(v.as_str()?))
-                .context("invalid built-in stroke width key")?;
-            let trigger = Trigger::Keyboard(key);
-            if owner(&trigger).is_none()
-                && !result.copy.contains(&trigger)
-                && !result.copy_exit.contains(&trigger)
-            {
-                result.stroke_width = Some(key);
-            }
-        }
-        if default_copy {
-            result
-                .copy
-                .retain(|t| owner(t).is_none() && !result.copy_exit.contains(t));
-        }
-        if default_exit {
-            result
-                .copy_exit
-                .retain(|t| owner(t).is_none() && !result.copy.contains(t));
-        }
-        for (name, triggers) in [("copy", &result.copy), ("copy_exit", &result.copy_exit)] {
-            if triggers.is_empty() {
-                bail!("no shortcuts left for {name}");
-            }
-            for t in triggers {
-                if let Some(other) = owner(t) {
-                    bail!("{name} conflicts with {other}");
+
+        if let (Some(copy_list), Some(exit_list)) = (copy.as_mut(), copy_exit.as_mut()) {
+            if default_width {
+                let key = default_keys
+                    .get("stroke_width")
+                    .and_then(|v| Key::parse(v.get_ref().as_str()?))
+                    .expect("invalid built-in stroke width key");
+                let trigger = Trigger::Keyboard(key);
+                if owner(&trigger).is_none()
+                    && !copy_list.contains(&trigger)
+                    && !exit_list.contains(&trigger)
+                {
+                    stroke_width = Some(key);
                 }
             }
+            if default_copy {
+                copy_list.retain(|t| owner(t).is_none() && !exit_list.contains(t));
+            }
+            if default_exit {
+                exit_list.retain(|t| owner(t).is_none() && !copy_list.contains(t));
+            }
+            for (name, triggers, span) in [
+                ("copy", &*copy_list, copy_span.clone()),
+                ("copy_exit", &*exit_list, exit_span.clone()),
+            ] {
+                let full = format!("keybindings.{name}");
+                if triggers.is_empty() {
+                    diagnostics.push(Diagnostic::new(
+                        span.clone(),
+                        Some(full.clone()),
+                        format!("no shortcuts left for {name}"),
+                    ));
+                }
+                for t in triggers {
+                    if let Some(other) = owner(t) {
+                        diagnostics.push(Diagnostic::new(
+                            span.clone(),
+                            Some(full.clone()),
+                            format!("{name} conflicts with {other}"),
+                        ));
+                    }
+                }
+            }
+            if copy_list.iter().any(|t| exit_list.contains(t)) {
+                diagnostics.push(Diagnostic::new(
+                    exit_span.or(copy_span),
+                    Some("keybindings.copy_exit".into()),
+                    "copy and copy_exit share a shortcut",
+                ));
+            }
         }
-        if result.copy.iter().any(|t| result.copy_exit.contains(t)) {
-            bail!("copy and copy_exit share a shortcut");
+
+        if diagnostics.len() != before {
+            return None;
         }
-        if let Some(name) = keys.keys().next() {
-            bail!("unknown shortcut {name}");
-        }
-        Ok(result)
+        Some(Self {
+            initial_width: Width::default(),
+            arrow: bound["arrow"],
+            line: bound["line"],
+            rectangle: bound["rectangle"],
+            ellipse: bound["ellipse"],
+            spotlight: bound["spotlight"],
+            lock: bound["lock"],
+            cursor: bound["cursor"],
+            reset: bound["reset"],
+            undo: bound["undo"],
+            ctrl_undo: bound["ctrl_undo"],
+            ctrl_redo: bound["ctrl_redo"],
+            region: bound["region"],
+            stroke_width,
+            copy: copy?,
+            copy_exit: copy_exit?,
+        })
     }
+}
+
+pub(crate) fn validate_sections(
+    root: &DeTable<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Bindings> {
+    let mut bindings = match root.get("keybindings") {
+        None => Some(Bindings::default()),
+        Some(section) => match section.get_ref().as_table() {
+            Some(keys) => Bindings::from_table(keys, diagnostics),
+            None => {
+                diagnostics.push(Diagnostic::new(
+                    Some(section.span()),
+                    Some("keybindings".into()),
+                    format!(
+                        "expected a [keybindings] table, got {}",
+                        describe_value(section.get_ref())
+                    ),
+                ));
+                None
+            }
+        },
+    };
+    if let Some(drawing) = root.get("drawing") {
+        match drawing.get_ref().as_table() {
+            Some(settings) => {
+                for (key, value) in settings {
+                    let name = key.get_ref().as_ref();
+                    let full = format!("drawing.{name}");
+                    if name == "stroke_width" {
+                        match parse_int_in_range(value.get_ref(), Width::MIN, Width::MAX) {
+                            Ok(n) => {
+                                if let Some(b) = bindings.as_mut() {
+                                    b.initial_width = Width(n);
+                                }
+                            }
+                            Err(msg) => diagnostics.push(Diagnostic::new(
+                                Some(value.span()),
+                                Some(full),
+                                msg,
+                            )),
+                        }
+                    } else {
+                        diagnostics.push(Diagnostic::new(
+                            Some(key.span()),
+                            Some(full),
+                            format!("unknown drawing setting {name}"),
+                        ));
+                    }
+                }
+            }
+            None => diagnostics.push(Diagnostic::new(
+                Some(drawing.span()),
+                Some("drawing".into()),
+                format!(
+                    "expected a [drawing] table, got {}",
+                    describe_value(drawing.get_ref())
+                ),
+            )),
+        }
+    }
+    bindings
 }
 
 impl Default for Bindings {
     fn default() -> Self {
-        Self::from_table(toml::Table::new()).expect("valid built-in shortcuts")
+        let empty = DeTable::new();
+        let mut diagnostics = Vec::new();
+        Self::from_table(&empty, &mut diagnostics).expect("valid built-in shortcuts")
     }
 }
 
