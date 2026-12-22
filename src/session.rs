@@ -1,12 +1,16 @@
 use std::time::Instant;
 
+use crate::{hud::Target, recording};
 use anyhow::{Context, Result, ensure};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer::WlBuffer, wl_callback, wl_compositor, wl_output, wl_registry, wl_seat,
-        wl_shm::WlShm, wl_subcompositor::WlSubcompositor, wl_surface,
+        wl_buffer::WlBuffer,
+        wl_callback, wl_compositor, wl_output, wl_registry, wl_seat,
+        wl_shm::{Format, WlShm},
+        wl_subcompositor::WlSubcompositor,
+        wl_surface,
     },
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
@@ -24,9 +28,18 @@ use crate::{
 };
 
 pub fn run(selection: Selection) -> Result<()> {
+    freeze(selection, false).map(drop)
+}
+
+pub fn pick_recording() -> Result<Option<Target>> {
+    freeze(Selection::Waiting, true)
+}
+
+fn freeze(selection: Selection, picking_recording: bool) -> Result<Option<Target>> {
     let mut app = App {
         bindings: bindings::Bindings::load(),
         selection,
+        picking_recording,
         ..Default::default()
     };
     app.annotations.width = app.bindings.initial_width;
@@ -42,12 +55,15 @@ pub fn run(selection: Selection) -> Result<()> {
         .bind(&qh, 1..=1, ())
         .context("viewporter unavailable")?;
     let _seat: wl_seat::WlSeat = globals.bind(&qh, 5..=5, ()).context("no Wayland seat")?;
-    let output = app.cursor_output(&globals, &mut queue)?;
+    let index = app.cursor_output_index(&globals, &mut queue)?;
+    let output = app.outputs[index].0.clone();
     ensure!(app.keyboard.is_some(), "no keyboard available for Esc");
 
     // Capture before mapping the layer so the snapshot cannot include itself.
     let shm: WlShm = globals.bind(&qh, 1..=1, ())?;
+    let guard = recording::hide_for_snapshot()?;
     let (buffer, original) = app.snapshot(&globals, &mut queue, &output, &shm)?;
+    drop(guard);
     app.crosshair = Some(Crosshair::new(&qh, &compositor));
     let surface = compositor.create_surface(&qh, ());
     let transform = app.capture.transform.context("missing frame transform")?;
@@ -106,6 +122,27 @@ pub fn run(selection: Selection) -> Result<()> {
             continue;
         };
         ensure!(size.0 > 0 && size.1 > 0, "invalid layer dimensions");
+        if picking_recording && matches!(app.selection, Selection::Area(..)) {
+            let local = app
+                .selection
+                .completed_rect(size)
+                .context("empty recording area")?;
+            let region = app.outputs[index].1.global_region(local)?;
+            scene.clear_for_recording(&qh, &shm)?;
+            conn.roundtrip()?;
+            layer.destroy();
+            scene.surface.destroy();
+            conn.roundtrip()?;
+            let screen = app.outputs[index]
+                .1
+                .bounds()
+                .context("invalid recording output")?;
+            ensure!(
+                (screen.width(), screen.height()) == size,
+                "output changed during selection"
+            );
+            return Ok(Some(Target { region, screen }));
+        }
         if let Some(action) = app.copy.take() {
             match app.copy_image(&original, size, pixels) {
                 Ok(()) if matches!(action, CopyAction::Exit) => break,
@@ -115,7 +152,7 @@ pub fn run(selection: Selection) -> Result<()> {
         }
         scene.draw(&mut app, &qh, &shm, size)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 // A temporary panel needs a wakeup at its deadline, even on an idle desktop.
@@ -157,6 +194,17 @@ struct Scene {
 }
 
 impl Scene {
+    fn clear_for_recording(&mut self, qh: &QueueHandle<App>, shm: &WlShm) -> Result<()> {
+        // Leave a transparent surface for compositors that animate layer dismissal.
+        self.shade.hide();
+        let (blank, _) = crate::capture::shm_buffer(shm, qh, (1, 1), Format::Argb8888)?;
+        self.viewport.set_source(0., 0., 1., 1.);
+        self.surface.attach(Some(&blank), 0, 0);
+        self.surface.damage_buffer(0, 0, 1, 1);
+        self.surface.commit();
+        Ok(())
+    }
+
     fn draw(
         &mut self,
         app: &mut App,

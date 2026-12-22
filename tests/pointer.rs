@@ -31,7 +31,7 @@ delegate_noop!(Device: ZwlrVirtualPointerManagerV1);
 delegate_noop!(Device: ZwlrVirtualPointerV1);
 
 #[test]
-#[ignore = "started by tests/freeze.sh inside a private Sway session"]
+#[ignore = "started by integration scripts inside a private Sway session"]
 fn virtual_pointer() {
     assert_eq!(env::var("WLR_BACKENDS").unwrap(), "headless");
     let conn = Connection::from_socket(UnixStream::connect("./wayland-1").unwrap()).unwrap();
@@ -80,7 +80,9 @@ fn virtual_pointer() {
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
     let width_test = env::var_os("WIDTH").is_some();
-    if width_test || env::var_os("INK").is_some() || env::var_os("REGION").is_some() {
+    let record_test = env::var_os("RECORD").is_some();
+    if record_test || width_test || env::var_os("INK").is_some() || env::var_os("REGION").is_some()
+    {
         let wait_key = |key: u32, count: usize| {
             let suffix = format!(", {key}, 1)");
             for _ in 0..200 {
@@ -113,6 +115,16 @@ fn virtual_pointer() {
             park();
         };
         let draw = |points: &[(u32, u32)]| drag(0x111, points);
+        if record_test {
+            let start = if target == "1" {
+                (480, 320)
+            } else {
+                (481, 321)
+            };
+            drag(0x110, &[start, (80, 60)]);
+            conn.roundtrip().unwrap();
+            return;
+        }
         let middle_click = || {
             pointer.button(900, 0x112, ButtonState::Pressed);
             pointer.frame();

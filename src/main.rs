@@ -3,10 +3,12 @@ mod bindings;
 mod capture;
 mod cli;
 mod export;
+mod hud;
 mod input;
 mod output;
 mod overlay;
 mod panel;
+mod recording;
 mod selection;
 mod session;
 mod spotlight;
@@ -49,6 +51,7 @@ struct App {
     rectangle: bool,
     circle: bool,
     selection: Selection,
+    picking_recording: bool,
     copy: Option<CopyAction>,
     annotations: Annotations,
     frame_pending: bool,
@@ -82,6 +85,8 @@ fn main() -> Result<()> {
     match cli::parse(std::env::args_os().skip(1))? {
         Command::Freeze => session::run(Selection::Full),
         Command::Region => session::run(Selection::Waiting),
+        Command::Record(mode) => recording::toggle(mode),
+        Command::Status => recording::status(),
         Command::InitConfig => bindings::init_config(),
         Command::PrintConfig => Ok(io::stdout().write_all(bindings::EXAMPLE.as_bytes())?),
         Command::Help => {

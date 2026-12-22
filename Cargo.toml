@@ -1,12 +1,13 @@
 [package]
 name = "woom"
-version = "0.7.2"
+version = "0.8.0-preview.1"
 edition = "2024"
-description = "Freeze, zoom and annotate a single screen on Hyprland"
+description = "Freeze, zoom, annotate and record a display or region on Hyprland"
 
 [dependencies]
 anyhow = "1"
-rustix = { version = "1", features = ["fs", "event"] }
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "event", "process"] }
 tiny-skia = "0.11.4"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 wayland-client = "0.31"

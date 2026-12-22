@@ -2,7 +2,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop, globals::GlobalList,
+    Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
+    globals::{GlobalList, registry_queue_init},
     protocol::wl_output::WlOutput,
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{
@@ -14,6 +15,7 @@ use crate::App;
 
 #[derive(Default)]
 pub struct Rect {
+    name: Option<String>,
     x: i32,
     y: i32,
     width: i32,
@@ -21,10 +23,46 @@ pub struct Rect {
 }
 
 impl Rect {
+    pub fn global_region(&self, region: tiny_skia::IntRect) -> Result<tiny_skia::IntRect> {
+        let x = self
+            .x
+            .checked_add(region.x())
+            .context("recording x overflow")?;
+        let y = self
+            .y
+            .checked_add(region.y())
+            .context("recording y overflow")?;
+        region
+            .translate_to(x, y)
+            .context("invalid global recording area")
+    }
+
+    pub fn bounds(&self) -> Option<tiny_skia::IntRect> {
+        tiny_skia::IntRect::from_xywh(
+            self.x,
+            self.y,
+            self.width.try_into().ok()?,
+            self.height.try_into().ok()?,
+        )
+    }
+
     fn contains(&self, x: i32, y: i32) -> bool {
         (self.x..self.x.saturating_add(self.width)).contains(&x)
             && (self.y..self.y.saturating_add(self.height)).contains(&y)
     }
+}
+
+pub fn cursor_output_name() -> Result<String> {
+    let conn = Connection::connect_to_env().context("cannot connect to Wayland")?;
+    let (globals, mut queue) = registry_queue_init::<App>(&conn)?;
+    let mut app = App::default();
+    let index = app.cursor_output_index(&globals, &mut queue)?;
+    app.outputs[index]
+        .1
+        .name
+        .take()
+        .filter(|name| !name.is_empty())
+        .context("missing name for the output under the pointer")
 }
 
 fn parse_position(text: &str) -> Result<(i32, i32)> {
@@ -35,11 +73,11 @@ fn parse_position(text: &str) -> Result<(i32, i32)> {
 }
 
 impl App {
-    pub fn cursor_output(
+    pub fn collect_outputs(
         &mut self,
         globals: &GlobalList,
         queue: &mut EventQueue<Self>,
-    ) -> Result<WlOutput> {
+    ) -> Result<()> {
         let qh = queue.handle();
         let manager: ZxdgOutputManagerV1 = globals
             .bind(&qh, 3..=3, ())
@@ -52,6 +90,15 @@ impl App {
             }
         }
         queue.roundtrip(self)?;
+        Ok(())
+    }
+
+    pub fn cursor_output_index(
+        &mut self,
+        globals: &GlobalList,
+        queue: &mut EventQueue<Self>,
+    ) -> Result<usize> {
+        self.collect_outputs(globals, queue)?;
         let pos = Command::new("hyprctl")
             .arg("cursorpos")
             .output()
@@ -64,8 +111,7 @@ impl App {
         let (x, y) = parse_position(std::str::from_utf8(&pos.stdout)?)?;
         self.outputs
             .iter()
-            .find(|(_, rect)| rect.contains(x, y))
-            .map(|(output, _)| output.clone())
+            .position(|(_, rect)| rect.contains(x, y))
             .context("no Wayland output contains the Hyprland cursor")
     }
 }
@@ -81,6 +127,7 @@ impl Dispatch<ZxdgOutputV1, usize> for App {
     ) {
         let rect = &mut app.outputs[*index].1;
         match event {
+            Event::Name { name } => rect.name = Some(name),
             Event::LogicalPosition { x, y } => (rect.x, rect.y) = (x, y),
             Event::LogicalSize { width, height } => (rect.width, rect.height) = (width, height),
             _ => (),
@@ -102,12 +149,14 @@ mod tests {
             y: 0,
             width: 1600,
             height: 1000,
+            ..Default::default()
         };
         let external = Rect {
             x: 1600,
             y: -80,
             width: 1920,
             height: 1080,
+            ..Default::default()
         };
         assert!(laptop.contains(1599, 999));
         assert!(!laptop.contains(1600, 0));
@@ -115,6 +164,11 @@ mod tests {
         assert!(external.contains(1600, -80));
         assert!(!external.contains(3520, 0));
         assert!(!external.contains(1600, 1000));
+        let local = tiny_skia::IntRect::from_xywh(50, 20, 400, 200).unwrap();
+        assert_eq!(
+            external.global_region(local).unwrap(),
+            tiny_skia::IntRect::from_xywh(1650, -60, 400, 200).unwrap()
+        );
     }
 
     #[test]

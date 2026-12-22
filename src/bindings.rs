@@ -299,6 +299,9 @@ impl Default for Bindings {
 
 impl App {
     pub fn restore_tools(&mut self, keys: &[u8]) {
+        if self.picking_recording {
+            return;
+        }
         let (held, _) = keys.as_chunks::<4>();
         let down = |key: Key| held.contains(&key.code().to_ne_bytes());
         self.line = down(self.bindings.line);
@@ -334,6 +337,9 @@ impl App {
 
     pub fn key(&mut self, code: u32, pressed: bool) {
         let key = Key(code);
+        if self.picking_recording && key != Key::ESC {
+            return;
+        }
         let b = &self.bindings;
         if pressed && self.ctrl && key == b.ctrl_redo {
             self.annotations.redo();

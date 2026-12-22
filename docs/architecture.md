@@ -1,4 +1,4 @@
-# 单帧冻结和视图控制
+# 单帧冻结、视图控制与录屏
 
 ## 参考实现
 
@@ -6,11 +6,35 @@
 
 ## 命令与会话
 
-[cli.rs](../src/cli.rs) 解析命令，[main.rs](../src/main.rs) 分发命令。只有无参数启动和 `--region` 进入 [session.rs](../src/session.rs) 的 `run`，初始选区分别是整屏和等待框选。帮助、版本和配置命令无需连接 Wayland。
+[cli.rs](../src/cli.rs) 解析命令，[main.rs](../src/main.rs) 分发命令。无参数启动和 `--region` 进入 [session.rs](../src/session.rs) 的 `run`，初始选区分别是整屏和等待框选。[recording.rs](../src/recording.rs) 统一管理 `--record` 和 `--record-full`，先检查当前会话的录制锁，已有录制时直接请求停止，无需重新选屏。帮助、版本和配置命令无需连接 Wayland。
 
-`run` 持有本次冻结使用的 Wayland 连接、截图和图层。[input.rs](../src/input.rs) 处理座席、键盘和指针事件，`Scene::draw` 根据上次提交的状态更新画面。会话返回时释放这些资源。
+`freeze` 持有本次冻结使用的 Wayland 连接、截图和图层。[input.rs](../src/input.rs) 处理座席、键盘和指针事件，`Scene::draw` 根据上次提交的状态更新画面。会话返回时释放这些资源。
 
-后续接入区域录屏时，可复用 [selection.rs](../src/selection.rs) 的框选逻辑。录制范围需要把屏内逻辑坐标加上输出的全局逻辑原点，不能直接使用 PNG 的物理像素裁剪范围。开始采集前还要确认冻结层已消失，取消框选时不启动录制。当前没有录屏命令。
+## 录屏
+
+`--record-full` 用鼠标逻辑坐标选定一个输出，将 xdg-output 的名称传给 `wl-screenrec --output`，避免从逻辑尺寸反推物理边界时发生舍入。输出名称缺失时直接报错。全屏路径跳过冻结、输入和提示层。隔离测试中，Hyprland 0.57.2 的 `no_screen_share` 将模拟顶栏替换成黑块，半透明图层也会遮住视频里的桌面。
+
+### 区域选择
+
+录屏框选复用 [selection.rs](../src/selection.rs)，只接受松开左键后形成的有效选区。按 Esc、失去焦点或图层关闭都会取消。用覆盖层逻辑尺寸计算屏内矩形，加上 xdg-output 的全局逻辑原点，保留负坐标。PNG 导出仍按物理像素裁剪。
+
+启动后端前，先隐藏遮罩并提交透明缓冲区，避免合成器用冻结画面生成退出动画。等待一次 Wayland 往返后销毁图层和表面，再等待一次往返，随后释放冻结会话。录制进程独立采集实时桌面，演示模式仍可单独启动。
+
+### 录制会话
+
+同一 Wayland 显示连接的多个启动请求通过 `$XDG_RUNTIME_DIR` 下的文件锁互斥。[control.rs](../src/recording/control.rs) 在确定录制目标后绑定 Unix 流套接字，接收停止、状态查询和临时隐藏请求。所有者用 `poll` 等待请求、计时器或子进程退出。录制后端在独立进程组运行，前台 Ctrl+C 和任一录制命令发出的停止请求都由所有者通过 pidfd 向自己的 `wl-screenrec` 发送一次 SIGINT。父进程意外退出时 Linux 也会向子进程发送 SIGINT。正常停止后等待子进程退出，检查退出状态和非空文件，再发送保存通知。
+
+让 wl-screenrec 自动选择采集后端，传入 `--max-fps 60`。在 Hyprland 0.57.2 与 wl-screenrec 0.3.3 的实机测试中，强制 `wlr-screencopy` 时只提供 AR24，格式协商失败。自动选择 `ext-image-copy-capture` 后通过 XR24 和 VA-API 编码，空输出测试没有保存桌面画面。此后端不支持 `--no-damage`，实际帧率随画面变化。
+
+隔离 Sway 的扩展采集协议只在画面变化时交付帧，末尾持续静止的时间可能被截短。`bash tests/record.sh --gpu` 在末尾加入一次背景变化作为时间标记，验证混合缩放下的 720 × 468 和 401 × 261 视频、录制中打开和关闭 Woom 的画面变化。此测试不覆盖完全静止的末尾时长。
+
+### 录制提示
+
+`--status` 用共享锁探测录制进程持有的独占锁，避免把上次异常退出留下的文件当作活动录制。启动时若只有查询进程持有共享锁，Woom 会短暂重试。状态依次为 `idle`、`selecting`、`starting`、`recording`、`saving`，保存完成后回到 `idle`。以首次观察到输出文件非空作为开始计时的依据，按单调时钟计算经过的整秒。编码器日志仅保留最近 4 KiB 用于失败诊断。
+
+[hud.rs](../src/hud.rs) 在选中的输出建立独立透明图层 `woom-recording-hud`，不申请键盘焦点，父表面和子表面的输入区域均为空。角标与选区相距 4 个逻辑像素，横竖笔画分别裁剪。计时器只在选区外有完整空间时显示，每秒更新一次。没有可显示内容时跳过图层创建。
+
+另一个 Woom 进程抓取冻结画面前先请求隐藏提示。录制进程提交隐藏操作并等到 Wayland 往返结束后才回复。抓取结束或进程退出后，连接关闭，录制进程恢复提示。这样放大和拖动冻结图片时也不会带入提示。
 
 ## 一次运行
 
@@ -70,6 +94,7 @@ rsvg-convert -z 2 assets/keys.svg -o assets/keys.png
 rsvg-convert -z 2 assets/help.svg -o assets/help.png
 rsvg-convert -z 2 assets/palette.svg -o assets/palette.png
 rsvg-convert -z 2 assets/width.svg -o assets/width.png
+rsvg-convert -z 2 assets/record.svg -o assets/record.png
 ```
 
 调宽键优先接管滚轮和中键。Wayland 座席 v5 的 `axis_discrete` 给出滚轮格数，在对应的 `axis` 事件中只消费一次。连续滚动按每 10 个轴单位累计一格。中键将宽度恢复到配置的初始值。width.svg 下方的数字图集用于组合百分比，预览线条复用标注和导出的描边函数。

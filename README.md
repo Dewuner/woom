@@ -7,6 +7,8 @@
 
 **Woom 是一款为 Hyprland 设计的桌面放大镜和截图标注工具。** 冻结鼠标所在的屏幕，放大一行代码，圈出重点，再把带标注的选区复制到剪贴板。其他屏幕照常刷新。
 
+当前源码包含 **v0.8.0-preview.1** 的[录屏功能](#录屏)，可录制选区或单块显示器。已发布的预编译包尚未包含此功能，请按下面的步骤从源码安装。
+
 ![Woom 演示：滚轮放大 Rust 代码，用聚光灯突出缩放范围，画椭圆和箭头，最后框选并复制为 PNG](docs/woom.gif)
 
 *动图底部的按键提示和结尾的预览框为演示所加。框内是 Woom 实际复制的图片。*
@@ -24,6 +26,8 @@ woom
 | --- | --- | --- |
 | 演示代码 | 运行 `woom`，滚轮放大，右键画线 | `Esc` 返回桌面 |
 | 截图标注 | 运行 `woom --region`，左键框选，松手后标注 | `Q` 或单击中键复制并退出 |
+| 区域录屏 | 运行 `woom --record`，左键框选，松手后开始录制 | 任一录屏命令都能停止并保存 |
+| 全屏录制 | 运行 `woom --record-full`，直接录制鼠标所在的显示器 | 任一录屏命令都能停止并保存 |
 | 演示中途截图 | 按 `S` 框选，或直接复制当前整屏视图 | `E` 复制后继续，`Q` 复制后退出 |
 
 按 `?` 查看当前快捷键。想改键时，先运行 `woom --init-config` 生成[带注释的配置文件](#自定义快捷键)。
@@ -65,9 +69,32 @@ Woom 按需启动，不常驻。下面是可选的 Hyprland Lua 配置，使用�
 local woom = os.getenv("HOME") .. "/.cargo/bin/woom"
 hl.bind("SUPER + Z", hl.dsp.exec_cmd(woom))
 hl.bind("SUPER + SHIFT + Z", hl.dsp.exec_cmd(woom .. " --region"))
+hl.bind("SUPER + R", hl.dsp.exec_cmd(woom .. " --record"))
+hl.bind("SUPER + SHIFT + R", hl.dsp.exec_cmd(woom .. " --record-full"))
 ```
 
 把鼠标移到要演示的显示器，按 `Super+Z` 开始演示，或按 `Super+Shift+Z` 直接框选。
+
+## 录屏
+
+录屏需要 [wl-screenrec](https://github.com/rosalyntg/wl-screenrec)（已测试 0.3.3）和支持硬件编码的 GPU。采集后端由 wl-screenrec 自动选择。桌面通知使用 `notify-send`。
+
+- **区域录屏** 按 `Super+R` 冻结鼠标所在的屏幕。左键框选，松手后开始录制实时画面。松手前按 `Esc` 可取消。
+- **全屏录制** 按 `Super+Shift+R` 直接录制鼠标所在的单块显示器。鼠标移到其他屏幕时，录制目标保持不变。为避免遮挡视频，全屏时不显示角标和计时器。
+- **停止并保存** 录制中按上面任一组快捷键即可停止。Woom 自动创建 `~/Videos/woom/`，以本地日期和时间命名 MP4。开始时不弹通知，保存完成或出错后才通知。
+
+录制期间可以正常操作桌面，也可以用 `Super+Z` 演示。范围内的鼠标、标注和其他应用的弹窗都会被录入。默认不录音，帧率上限为 60 fps。
+
+开始写入 MP4 后，选区外会出现红色角标和计时器。鼠标可以穿透提示层。计时器优先放在上方，空间不足时依次尝试下方、右侧、左侧。贴边的角标会裁掉，选区外放不下计时器时会隐藏它。框选整屏时不显示提示层。
+
+在终端前台运行 `woom --record` 或 `woom --record-full` 时，按 `Ctrl+C` 即可停止并等待保存。另开终端运行 `woom --status` 可查询状态，例如 `{"state":"recording","elapsed":12}`，其中 `elapsed` 是已录秒数。查询不会启动或停止录制。
+
+后台启动时，请保持启动录制的终端打开。停止命令只控制当前 Wayland 会话中由 Woom 启动的录制。
+
+| Shell | 后台启动 | 停止并保存 |
+| --- | --- | --- |
+| Nushell | `job spawn { woom --record }` | `woom --record` |
+| Bash / Zsh | `woom --record &` | `woom --record` |
 
 ## 操作速查
 
@@ -205,8 +232,11 @@ cargo test --locked
 ```sh
 cargo build --release --locked
 bash tests/freeze.sh
+bash tests/record.sh
 ```
 
 脚本在隔离的无头 Wayland 会话中运行虚拟鼠标测试，检查混合缩放、多色标注、光标切换、色板消失、帮助面板、聚光灯、截图像素、剪贴板、退出和屏幕重连。OBS 录制单独验证。
+
+`tests/record.sh` 默认用模拟录制进程验证选区、全屏选屏、计时器、冻结截图、状态查询、两种命令交叉启停、异常退出和通知时机。有可用 GPU、wl-screenrec、FFmpeg 和 ffprobe 时，运行 `bash tests/record.sh --gpu` 可在隔离双屏中录制合成画面，检查视频尺寸、时长、首尾帧和提示层是否进入视频。
 
 [架构与验证记录](docs/architecture.md) · [开发路线](ROADMAP.md) · [应用图标](assets/icons/hicolor/scalable/apps/woom.svg) · [单色图标](assets/icons/hicolor/symbolic/apps/woom-symbolic.svg) · [各尺寸 PNG](assets/icons/hicolor)

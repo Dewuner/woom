@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="54">
+  <rect x=".5" y=".5" width="103" height="29" rx="9" fill="#14141F" fill-opacity=".88" stroke="#C4C9EE" stroke-opacity=".35"/>
+  <circle cx="15" cy="15" r="4" fill="#FF5F6D"/>
+  <!-- 10 x 24 cells, followed by a colon. -->
+  <g font-family="Iosevka" font-weight="500" font-size="16" fill="#EEF2FF" text-anchor="middle" transform="translate(0 48)">
+    <text x="5">0</text><text x="15">1</text><text x="25">2</text>
+    <text x="35">3</text><text x="45">4</text><text x="55">5</text>
+    <text x="65">6</text><text x="75">7</text><text x="85">8</text>
+    <text x="95">9</text><text x="105">:</text>
+  </g>
+</svg>

@@ -5,9 +5,17 @@ use anyhow::{Result, bail, ensure};
 use crate::bindings;
 
 #[derive(Debug, PartialEq)]
+pub enum Recording {
+    Region,
+    Full,
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Command {
     Freeze,
     Region,
+    Record(Recording),
+    Status,
     InitConfig,
     PrintConfig,
     Help,
@@ -25,6 +33,9 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Command> {
     );
     match arg.to_str() {
         Some("--region") => Ok(Command::Region),
+        Some("--record") => Ok(Command::Record(Recording::Region)),
+        Some("--record-full") => Ok(Command::Record(Recording::Full)),
+        Some("--status") => Ok(Command::Status),
         Some("--init-config") => Ok(Command::InitConfig),
         Some("--print-config") => Ok(Command::PrintConfig),
         Some("-h" | "--help") => Ok(Command::Help),
@@ -51,11 +62,15 @@ pub fn usage(terminal: bool) -> String {
 
 {heading}Options:{reset}
       {flag}--region{reset}        Start with a region selection
+      {flag}--record{reset}        Select a region to record
+      {flag}--record-full{reset}   Record the display under the pointer
+      {flag}--status{reset}        Print the recording state as JSON
       {flag}--init-config{reset}   Create a config file without overwriting existing edits
       {flag}--print-config{reset}  Print the default configuration
   {flag}-h, --help{reset}          Show this help
   {flag}-V, --version{reset}       Show the installed version
 
+Run either recording command again to stop and save to {accent}~/Videos/woom/{reset}.
 Press {accent}?{reset} in Woom to see your active shortcuts."
     );
     if let Some(path) = bindings::config_path() {
@@ -75,4 +90,21 @@ fn screen_commands_are_unambiguous() {
         Command::Region
     );
     assert!(parse(["--region", "--help"].into_iter().map(OsString::from)).is_err());
+    assert_eq!(
+        parse([OsString::from("--record")].into_iter()).unwrap(),
+        Command::Record(Recording::Region)
+    );
+    assert_eq!(
+        parse([OsString::from("--record-full")].into_iter()).unwrap(),
+        Command::Record(Recording::Full)
+    );
+    assert!(
+        parse(
+            ["--record", "--record-full"]
+                .into_iter()
+                .map(OsString::from)
+        )
+        .is_err()
+    );
+    assert!(parse(["--record", "--region"].into_iter().map(OsString::from)).is_err());
 }
