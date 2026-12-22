@@ -1,8 +1,4 @@
-use anyhow::{Context, Result};
-use tiny_skia::{BlendMode, Color, IntRect, Paint, Pixmap, Transform};
-use wayland_client::{QueueHandle, protocol::wl_shm::WlShm};
-
-use crate::{App, overlay::Overlay};
+use tiny_skia::IntRect;
 
 type Point = (f64, f64);
 
@@ -20,13 +16,30 @@ impl Selection {
         matches!(self, Self::Waiting | Self::Drag(..))
     }
 
+    pub fn begin(&mut self, cursor: Point) {
+        *self = Self::Drag(cursor, cursor);
+    }
+
+    pub fn update(&mut self, cursor: Point) {
+        if let Self::Drag(_, end) = self {
+            *end = cursor;
+        }
+    }
+
     pub fn cancel_drag(&mut self) {
         if matches!(self, Self::Drag(..)) {
             *self = Self::Waiting;
         }
     }
 
-    pub fn rect(self, (w, h): (u32, u32)) -> Option<IntRect> {
+    pub fn completed_rect(self, size: (u32, u32)) -> Option<IntRect> {
+        if self.selecting() {
+            return None;
+        }
+        self.preview_rect(size)
+    }
+
+    pub fn preview_rect(self, (w, h): (u32, u32)) -> Option<IntRect> {
         match self {
             Self::Full => IntRect::from_xywh(0, 0, w, h),
             Self::Waiting => None,
@@ -44,44 +57,12 @@ impl Selection {
 
     pub fn finish(&mut self, size: (u32, u32)) {
         if let Self::Drag(a, b) = *self {
-            *self = if self.rect(size).is_some() {
+            *self = if self.preview_rect(size).is_some() {
                 Self::Area(a, b)
             } else {
                 Self::Waiting
             };
         }
-    }
-
-    pub fn draw(
-        self,
-        layer: &mut Overlay,
-        qh: &QueueHandle<App>,
-        shm: &WlShm,
-        size: (u32, u32),
-    ) -> Result<()> {
-        if self == Self::Full {
-            layer.hide();
-            return Ok(());
-        }
-        let mut mask = Pixmap::new(size.0, size.1).context("invalid selection size")?;
-        mask.fill(Color::from_rgba8(0, 0, 0, 140));
-        if let Some(rect) = self.rect(size) {
-            let mut paint = Paint {
-                blend_mode: BlendMode::Source,
-                anti_alias: false,
-                ..Paint::default()
-            };
-            let rect = rect.to_rect();
-            paint.set_color(Color::WHITE);
-            mask.fill_rect(rect, &paint, Transform::identity(), None);
-            if let Some(inner) = rect.inset(1.0, 1.0) {
-                paint.set_color(Color::TRANSPARENT);
-                mask.fill_rect(inner, &paint, Transform::identity(), None);
-            }
-        }
-        layer.upload(qh, shm, size, mask.data())?;
-        layer.commit();
-        Ok(())
     }
 }
 
@@ -90,17 +71,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_finished_regions_are_available_outside_the_preview() {
+        let size = (800, 500);
+        let mut selection = Selection::Waiting;
+        selection.begin((0.75, 0.6));
+        selection.update((0.25, 0.2));
+        let rect = IntRect::from_xywh(200, 100, 400, 200);
+        assert_eq!(selection.preview_rect(size), rect);
+        assert!(selection.completed_rect(size).is_none());
+        let mut cancelled = selection;
+        cancelled.cancel_drag();
+        cancelled.finish(size);
+        assert!(cancelled == Selection::Waiting);
+
+        selection.finish(size);
+        selection.update((0.9, 0.9));
+        assert_eq!(selection.completed_rect(size), rect);
+        assert_eq!(
+            selection.completed_rect((1440, 900)),
+            IntRect::from_xywh(360, 180, 720, 360)
+        );
+    }
+
+    #[test]
     fn reversed_selection_rounds_edges_at_output_scale_and_clips() {
         let mut selection = Selection::Drag((0.75, 1.1), (-0.2, 0.25));
         selection.finish((800, 500));
         assert!(!selection.selecting());
         assert_eq!(
-            selection.rect((1440, 900)),
+            selection.completed_rect((1440, 900)),
             IntRect::from_xywh(0, 225, 1080, 675)
         );
         selection = Selection::Drag((0.25, 0.1), (0.25, 0.6));
         selection.finish((800, 500));
         assert!(selection.selecting());
-        assert!(selection.rect((1440, 900)).is_none());
+        assert!(selection.completed_rect((1440, 900)).is_none());
     }
 }

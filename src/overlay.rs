@@ -1,7 +1,9 @@
 use std::io::Write;
-use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    BlendMode, Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use wayland_client::{
     QueueHandle, delegate_noop,
     protocol::{
@@ -19,7 +21,7 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use crate::{App, capture::shm_buffer};
+use crate::{App, Selection, capture::shm_buffer};
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub enum CursorStyle {
@@ -174,6 +176,38 @@ impl Overlay {
         if let Some(old) = self.buffer.replace(buffer) {
             old.destroy();
         }
+        Ok(())
+    }
+
+    pub fn draw_selection(
+        &mut self,
+        qh: &QueueHandle<App>,
+        shm: &WlShm,
+        size: (u32, u32),
+        selection: Selection,
+    ) -> Result<()> {
+        if selection == Selection::Full {
+            self.hide();
+            return Ok(());
+        }
+        let mut mask = Pixmap::new(size.0, size.1).context("invalid selection size")?;
+        mask.fill(Color::from_rgba8(0, 0, 0, 140));
+        if let Some(rect) = selection.preview_rect(size) {
+            let mut paint = Paint {
+                blend_mode: BlendMode::Source,
+                anti_alias: false,
+                ..Paint::default()
+            };
+            let rect = rect.to_rect();
+            paint.set_color(Color::WHITE);
+            mask.fill_rect(rect, &paint, Transform::identity(), None);
+            if let Some(inner) = rect.inset(1.0, 1.0) {
+                paint.set_color(Color::TRANSPARENT);
+                mask.fill_rect(inner, &paint, Transform::identity(), None);
+            }
+        }
+        self.upload(qh, shm, size, mask.data())?;
+        self.commit();
         Ok(())
     }
 

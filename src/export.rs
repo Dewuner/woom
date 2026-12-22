@@ -60,7 +60,7 @@ impl App {
     fn render_image(&self, file: &File, size: (u32, u32), pixels: (u32, u32)) -> Result<Pixmap> {
         let crop = self
             .selection
-            .rect(pixels)
+            .completed_rect(pixels)
             .context("empty screenshot region")?;
         let (w, h) = self.capture.size;
         let mut source = Pixmap::new(w, h).context("invalid capture size")?;
