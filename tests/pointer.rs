@@ -79,6 +79,14 @@ fn virtual_pointer() {
     conn.roundtrip().unwrap();
     // Let Woom bind the newly advertised pointer before scrolling.
     sleep(Duration::from_millis(80));
+    if env::var_os("RECORD_MOTION").is_some() {
+        for i in 0..100 {
+            move_to(x + 4 * i, y);
+            conn.roundtrip().unwrap();
+            sleep(Duration::from_millis(10));
+        }
+        return;
+    }
     let width_test = env::var_os("WIDTH").is_some();
     let record_test = env::var_os("RECORD").is_some();
     if record_test || width_test || env::var_os("INK").is_some() || env::var_os("REGION").is_some()

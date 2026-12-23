@@ -1,35 +1,41 @@
 mod control;
+pub(crate) mod output;
 
 use std::{
-    fs::{self, File},
+    fs,
     io::{ErrorKind, IsTerminal, Read},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use rustix::{
-    event::{PollFd, PollFlags, poll},
+    event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
+    fd::OwnedFd,
     io::Errno,
     process::{self, Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
 
 use crate::{
-    cli::Recording,
-    config::{self, RecordingConfig},
+    cli::{Recording, display_path, plain_text},
+    config::{Codec, RecordingConfig},
     hud::{Hud, Target},
-    output, session,
+    output::cursor_output_name,
+    session,
 };
 use control::Control;
 pub use control::{hide_for_snapshot, status};
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+// One recording per process. Keep the fd alive for the entire signal handler lifetime.
+static INTERRUPT: OnceLock<OwnedFd> = OnceLock::new();
 
 extern "C" fn interrupt(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::Relaxed);
+    if let Some(fd) = INTERRUPT.get() {
+        let _ = rustix::io::write(fd, &1u64.to_ne_bytes());
+    }
 }
 
 enum Source {
@@ -54,10 +60,14 @@ pub fn toggle(mode: Recording) -> Result<()> {
         Ok(None) => return Ok(()),
         Ok(Some(saved)) => {
             if saved.notify {
-                notify(&format!("录屏已保存到 {}", saved.path.display()));
+                notify(&format!("录屏已保存到 {}", display_path(&saved.path)));
             }
         }
-        Err(e) => notify(&format!("录屏失败：{}", config::short_error_summary(e))),
+        Err(e) => {
+            let detail = format!("{e:#}");
+            let first = detail.lines().next().unwrap_or(&detail);
+            notify(&format!("录屏失败：{}", plain_text(first)));
+        }
     }
     result.map(drop)
 }
@@ -72,7 +82,7 @@ fn run(mode: Recording) -> Result<Option<Saved>> {
             Some(target) => Source::Region(target),
             None => return Ok(None),
         },
-        Recording::Full => Source::Output(output::cursor_output_name()?),
+        Recording::Full => Source::Output(cursor_output_name()?),
     };
     let mut control = Control::bind()?;
     let path = record(mode, source, &mut control, &config)?;
@@ -82,42 +92,21 @@ fn run(mode: Recording) -> Result<Option<Saved>> {
     }))
 }
 
-fn output_file(dir: &Path, stem: &str) -> Result<PathBuf> {
-    fs::create_dir_all(dir)
-        .with_context(|| format!("cannot create recording directory {}", dir.display()))?;
-    let mut path = dir.join(format!("{stem}.mp4"));
-    let mut suffix = 1u32;
-    loop {
-        match File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(_) => return Ok(path),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                path = dir.join(format!("{stem}-{suffix}.mp4"));
-                suffix = suffix
-                    .checked_add(1)
-                    .context("too many recordings with the same name")?;
-            }
-            Err(e) => {
-                return Err(e).with_context(|| format!("cannot create {}", path.display()));
-            }
-        }
-    }
-}
-
 fn record(
     mode: Recording,
     source: Source,
     control: &mut Control,
     config: &RecordingConfig,
 ) -> Result<PathBuf> {
-    let dir = config.resolve_directory()?;
-    let (date, time) = config::local_date_time()?;
-    let stem = config.render_filename(&date, &time, mode);
-    let path = output_file(&dir, &stem)?;
+    let fd = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
+    INTERRUPT.set(fd).expect("only one recording per process");
+    // SAFETY: the handler only looks up an initialized fd and performs a nonblocking write.
+    if unsafe { libc::signal(libc::SIGINT, interrupt as *const () as libc::sighandler_t) }
+        == libc::SIG_ERR
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let path = output::create(&config.directory, &config.filename, mode)?;
     let result = capture(source, control, &path, config);
     let metadata = path.metadata();
     if metadata.as_ref().is_ok_and(|m| m.len() == 0) {
@@ -126,9 +115,39 @@ fn record(
     result?;
     ensure!(metadata?.len() > 0, "wl-screenrec produced no video");
     if std::io::stderr().is_terminal() {
-        eprintln!("Saved  {}", path.display());
+        eprintln!("Saved  {}", display_path(&path));
     }
     Ok(path)
+}
+
+impl Codec {
+    fn cli_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::H264 => Some("avc"),
+            Self::Hevc => Some("hevc"),
+            Self::Av1 => Some("av1"),
+        }
+    }
+}
+
+impl RecordingConfig {
+    fn backend_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--max-fps".into(),
+            self.max_fps.to_string(),
+            "--bitrate".into(),
+            format!("{}B", u64::from(self.bitrate_mbps) * 125_000),
+        ];
+        if let Some(codec) = self.codec.cli_value() {
+            args.push("--codec".into());
+            args.push(codec.into());
+        }
+        if !self.capture_cursor {
+            args.push("--no-cursor".into());
+        }
+        args
+    }
 }
 
 fn capture(
@@ -158,13 +177,6 @@ fn capture(
             })
         }
     };
-    // SAFETY: this single-purpose process only changes SIGINT for the recording
-    // lifetime. The handler performs a single lock-free atomic store.
-    if unsafe { libc::signal(libc::SIGINT, interrupt as *const () as libc::sighandler_t) }
-        == libc::SIG_ERR
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
     // Let wl-screenrec negotiate the capture backend. Hyprland's wlr path can offer only AR24.
     cmd.args(config.backend_args())
         .arg("-f")
@@ -214,14 +226,30 @@ fn capture(
     let log = log.join().unwrap_or_default();
     stop?;
     if !status.success() {
-        let detail = if log.is_empty() {
-            status.to_string()
-        } else {
-            log
-        };
-        anyhow::bail!("wl-screenrec: {detail}");
+        if log.lines().count() > 1 {
+            for line in log.lines() {
+                eprintln!("{}", plain_text(line));
+            }
+        }
+        let reason = backend_failure(&log)
+            .map(str::to_owned)
+            .unwrap_or_else(|| status.to_string());
+        anyhow::bail!("wl-screenrec: {}", plain_text(&reason));
     }
     Ok(())
+}
+
+fn backend_failure(log: &str) -> Option<&str> {
+    let mut lines = log.lines().rev().map(str::trim).filter(|s| !s.is_empty());
+    lines
+        .clone()
+        .find(|s| {
+            let line = s.to_ascii_lowercase();
+            ["error", "failed", "fatal", "cannot"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .or_else(|| lines.next())
 }
 
 struct Progress {
@@ -266,6 +294,7 @@ fn wait_for_stop(
     progress: &mut Progress,
 ) -> Result<()> {
     let pid = pidfd_open(Pid::from_child(child), PidfdFlags::empty())?;
+    let interrupt = INTERRUPT.get().expect("SIGINT handler installed");
     loop {
         // The MP4 header confirms that the encoder opened the output successfully.
         if !progress.saving && progress.started.is_none() && path.metadata()?.len() > 0 {
@@ -285,6 +314,14 @@ fn wait_for_stop(
         let mut fds = vec![
             PollFd::new(&control.listener, PollFlags::IN),
             PollFd::new(&pid, PollFlags::IN),
+            PollFd::new(
+                interrupt,
+                if progress.saving {
+                    PollFlags::empty()
+                } else {
+                    PollFlags::IN
+                },
+            ),
         ];
         fds.extend(
             control
@@ -293,7 +330,7 @@ fn wait_for_stop(
                 .map(|s| PollFd::new(s, PollFlags::IN)),
         );
         match poll(&mut fds, timeout.as_ref()) {
-            Err(Errno::INTR) => (),
+            Err(Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
             Ok(_) => (),
         }
@@ -301,7 +338,8 @@ fn wait_for_stop(
             return Ok(());
         }
         let request = fds[0].revents().contains(PollFlags::IN);
-        let mut leases = fds[2..]
+        let interrupted = fds[2].revents().contains(PollFlags::IN);
+        let mut leases = fds[3..]
             .iter()
             .map(|fd| fd.revents().is_empty())
             .collect::<Vec<_>>()
@@ -309,7 +347,7 @@ fn wait_for_stop(
         drop(fds);
         control.snapshots.retain(|_| leases.next().unwrap());
         let stop = request && control.handle(progress)?;
-        if !progress.saving && (stop || INTERRUPTED.load(Ordering::Relaxed)) {
+        if !progress.saving && (stop || interrupted) {
             progress.saving = true;
             progress.display(None);
             pidfd_send_signal(&pid, Signal::INT)?;
@@ -318,15 +356,72 @@ fn wait_for_stop(
 }
 
 #[test]
-fn same_second_recordings_preserve_previous_files() {
-    let dir = std::env::temp_dir().join(format!("woom-record-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let first = output_file(&dir, "2026-12-22_12-00-00").unwrap();
-    fs::write(&first, b"first").unwrap();
-    let second = output_file(&dir, "2026-12-22_12-00-00").unwrap();
-    assert_eq!(second, dir.join("2026-12-22_12-00-00-1.mp4"));
-    let third = output_file(&dir, "2026-12-22_12-00-00").unwrap();
-    assert_eq!(third, dir.join("2026-12-22_12-00-00-2.mp4"));
-    assert_eq!(fs::read(first).unwrap(), b"first");
-    fs::remove_dir_all(dir).unwrap();
+fn backend_args_cover_all_options() {
+    let cfg = RecordingConfig::parse(
+        r#"
+[recording]
+directory = "/tmp/my videos"
+filename = "Woom-{mode}-{date}_{time}"
+max_fps = 240
+codec = "h264"
+bitrate_mbps = 20
+capture_cursor = false
+notify_on_save = false
+
+[recording.hud]
+timer = false
+corners = true
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.backend_args(),
+        vec![
+            "--max-fps",
+            "240",
+            "--bitrate",
+            "2500000B",
+            "--codec",
+            "avc",
+            "--no-cursor",
+        ]
+    );
+    let home_cfg = RecordingConfig::default();
+    assert_eq!(
+        home_cfg.backend_args(),
+        vec!["--max-fps", "60", "--bitrate", "5000000B"]
+    );
+
+    for (codec, expected) in [
+        ("auto", None),
+        ("h264", Some("avc")),
+        ("hevc", Some("hevc")),
+        ("av1", Some("av1")),
+    ] {
+        let parsed = RecordingConfig::parse(&format!("[recording]\ncodec = '{codec}'\n")).unwrap();
+        assert_eq!(parsed.codec.cli_value(), expected);
+    }
+}
+
+#[test]
+fn interrupt_before_poll_remains_pending() {
+    let fd = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).unwrap();
+    INTERRUPT.set(fd).unwrap();
+    interrupt(libc::SIGINT);
+    let mut fds = [PollFd::new(INTERRUPT.get().unwrap(), PollFlags::IN)];
+    assert_eq!(poll(&mut fds, Some(&Default::default())).unwrap(), 1);
+    assert!(fds[0].revents().contains(PollFlags::IN));
+}
+
+#[test]
+fn backend_diagnostics_prefer_the_failure_over_warnings_and_progress() {
+    assert_eq!(
+        backend_failure("warning: fallback\nERROR: bad encoder\n0 fps"),
+        Some("ERROR: bad encoder")
+    );
+    assert_eq!(
+        backend_failure("startup\ninvalid device\n"),
+        Some("invalid device")
+    );
+    assert_eq!(backend_failure(" \n"), None);
 }

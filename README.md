@@ -7,7 +7,7 @@
 
 **Woom 是一款为 Hyprland 设计的桌面放大镜和截图标注工具。** 冻结鼠标所在的屏幕，放大一行代码，圈出重点，再把带标注的选区复制到剪贴板。其他屏幕照常刷新。
 
-当前源码包含 **v0.8.0-preview.2** 的[录屏功能](#录屏)和[录制参数配置](#录制参数配置)，可录制选区或单块显示器。已发布的预编译包尚未包含此功能，请按下面的步骤从源码安装。
+当前源码包含 **v0.8.0-preview.3** 的[录屏功能](#录屏)和[录制参数配置](#录制参数配置)，可录制选区或单块显示器。已发布的预编译包尚未包含此功能，请按下面的步骤从源码安装。
 
 ![Woom 演示：滚轮放大 Rust 代码，用聚光灯突出缩放范围，画椭圆和箭头，最后框选并复制为 PNG](docs/woom.gif)
 
@@ -172,19 +172,19 @@ hl.bind("SUPER + SHIFT + R", hl.dsp.exec_cmd(woom .. " --record-full"))
 
 `woom --help` 和 `woom --check-config` 在交互终端中高亮显示重点信息。设置 `NO_COLOR=1` 或把输出重定向到管道/文件时保持纯文本。`--print-config` 始终输出纯 TOML。
 
-### 录制参数配置（v0.8.0-preview.2 起）
+### 录制参数配置
 
-没有配置文件时全部使用默认值。升级后的旧配置无需重写，只需在现有 `~/.config/woom/config.toml` 末尾按需添加 `[recording]` 或 `[recording.hud]`；缺省项沿用默认值。想查看完整带注释模板可运行 `woom --print-config`。
+从 v0.8.0-preview.2 起可以自定义录制参数。没有配置文件时全部使用默认值。升级后的旧配置无需重写，只需在现有 `~/.config/woom/config.toml` 末尾按需添加 `[recording]` 或 `[recording.hud]`；缺省项沿用默认值。想查看完整带注释模板可运行 `woom --print-config`。
 
 每次开始新录制时读取一次配置。录制过程中修改、删除或写坏配置文件，不影响当前正在进行的录制、状态查询、停止与保存；改动会在下一轮录制生效。如果 `[recording]` 字段有误但整份 TOML 语法有效且顶层无未知分区，冻结、截图和自定义快捷键仍照常工作；反之，快捷键或绘制字段有误时也不影响录屏启动。
 
 | 配置项 | 默认值 | 合法取值与说明 |
 | --- | --- | --- |
-| `recording.directory` | `"~/Videos/woom"` | 绝对路径、`"~"` 或以 `"~/"` 开头；不展开 Shell 变量或 `~user`，按需自动创建目录（按 Esc 取消不创建） |
+| `recording.directory` | `"~/Videos/woom"` | 支持绝对路径、`"~"` 或以 `"~/"` 开头的路径。`~//Videos` 和 `~/Videos` 指向同一目录。不展开 Shell 变量或 `~user`。确定录制目标后才创建目录 |
 | `recording.filename` | `"{date}_{time}"` | 不含 `.mp4` 扩展名的单个文件名。支持 `{date}`（`2026-12-22`）、`{time}`（`15-30-00`）、`{mode}`（`region` 或 `full`），同一次本地时间生成，重名自动追加 `-1`、`-2` 不覆盖 |
 | `recording.max_fps` | `60` | 整数 `1–240`。这是帧率上限；由于后端按需采集，静态画面实际帧率会低于上限 |
 | `recording.codec` | `"auto"` | 严格小写：`"auto"`、`"h264"`、`"hevc"`、`"av1"`。`auto` 交由后端选择；`h264` 映射为后端的 `avc`，兼容性最广；`hevc`/`av1` 体积更小但依赖 GPU 和驱动支持（MP4 容器暂不提供 `vp8`/`vp9`） |
-| `recording.bitrate_mbps` | `40` | 整数 `1–500`（单位 Mbps，换算为 `Mbps × 125_000 B/s` 传给后端）。20 Mbps 在持续高动态画面下上限约 150 MB/分钟；实际录代码或文档时因按需采集，文件通常会明显小于上限估算 |
+| `recording.bitrate_mbps` | `40` | 整数 `1–500`（单位 Mbps，换算为 `Mbps × 125_000 B/s` 传给后端）。平均码率为 20 Mbps 时，每分钟视频约 150 MB。实际大小随画面变化和编码器而异 |
 | `recording.capture_cursor` | `true` | 布尔值。设为 `false` 时关闭桌面指针采集（应用在画面中自行绘制的十字光标仍会被录入） |
 | `recording.notify_on_save` | `true` | 布尔值。设为 `false` 仅关闭保存成功的桌面通知，前台终端的 `Saved` 提示和所有错误通知仍保留 |
 | `recording.hud.timer` | `true` | 布尔值。控制选区外计时器；空间不足或全屏录制时自动隐藏 |
@@ -221,7 +221,9 @@ codec = "hevc"
 bitrate_mbps = 10
 ```
 
-常见配置与录制错误：
+#### 排查录制错误
+
+配置有误时，桌面通知只显示第一条错误，并提示运行 `woom --check-config` 查看完整列表。后端启动失败时，通知优先显示编码器报出的错误。需要查看后端日志时，在终端中运行 `woom --record` 或 `woom --record-full`。
 
 - `filename` 里手填了 `.mp4`、包含 `/` 或 `\`、使用未配对 `{}` 或未知占位符（例如 `{DATE}`）：按提示去掉扩展名或改用 `{date}`、`{time}`、`{mode}`。
 - `codec` 填了 `"avc"` 或大写 `"H264"`：Woom 统一使用小写 `"h264"`（内部自动传 `--codec avc`）。
@@ -273,7 +275,7 @@ arrow = "G"
 
 键名要加引号，不区分大小写，按美式键盘物理位置识别。正圆跟随 `Shift` 加椭圆键。`Esc`、`?`、选色键 `1–6` 和鼠标左右键操作固定。启动 Woom 的桌面快捷键仍由 Hyprland 管理。普通键之间、两个 Ctrl 组合之间各自不能重复。可以同时交换两个绑定。
 
-没有配置文件时使用默认键位。文件读取失败、语法错误、未知配置项或按键冲突时，Woom 会在终端提示原因，本次启动全部使用默认键位。
+没有配置文件时使用默认键位。文件读取失败、TOML 语法错误、顶层分区拼写错误、快捷键或绘制配置有误时，Woom 会在终端提示原因，本次启动使用默认键位。单独的录制参数错误不会重置快捷键。
 
 ## 开发与测试
 
@@ -294,6 +296,6 @@ bash tests/record.sh
 
 脚本在隔离的无头 Wayland 会话中运行虚拟鼠标测试，检查混合缩放、多色标注、光标切换、色板消失、帮助面板、聚光灯、截图像素、剪贴板、退出和屏幕重连。OBS 录制单独验证。
 
-`tests/record.sh` 默认用模拟录制进程验证选区、全屏选屏、计时器、冻结截图、状态查询、两种命令交叉启停、异常退出和通知时机。有可用 GPU、wl-screenrec、FFmpeg 和 ffprobe 时，运行 `bash tests/record.sh --gpu` 可在隔离双屏中录制合成画面，检查视频尺寸、时长、首尾帧和提示层是否进入视频。
+`tests/record.sh` 默认用模拟录制进程验证选区、全屏选屏、计时器、冻结截图、状态查询、两种命令交叉启停、异常退出和通知时机。有可用 GPU、wl-screenrec、FFmpeg 和 ffprobe 时，运行 `bash tests/record.sh --gpu` 可在隔离双屏中录制合成画面，检查视频尺寸、时长、首尾帧和提示层是否进入视频。自定义参数测试还会解码动态画面，检查帧时间戳和总帧数，并核对传给后端的帧率、码率和指针参数。
 
 [架构与验证记录](docs/architecture.md) · [开发路线](ROADMAP.md) · [应用图标](assets/icons/hicolor/scalable/apps/woom.svg) · [单色图标](assets/icons/hicolor/symbolic/apps/woom-symbolic.svg) · [各尺寸 PNG](assets/icons/hicolor)

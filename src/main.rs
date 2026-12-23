@@ -92,7 +92,7 @@ fn dispatch() -> Result<ExitCode> {
         Command::InitConfig => config::init_config()?,
         Command::PrintConfig => io::stdout().write_all(config::EXAMPLE.as_bytes())?,
         Command::CheckConfig => {
-            if !config::check_config(io::stdout().is_terminal(), io::stderr().is_terminal())? {
+            if !cli::check_config(io::stdout().is_terminal(), io::stderr().is_terminal())? {
                 return Ok(ExitCode::FAILURE);
             }
         }

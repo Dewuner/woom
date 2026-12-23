@@ -15,6 +15,16 @@ env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HOME="$tmp" XDG_RUNTI
     WLR_RENDERER="$renderer" WLR_LIBINPUT_NO_DEVICES=1 dbus-run-session -- \
     bash -euo pipefail -s "$binary" "$pointer" <<'SESSION'
 cd "$HOME"
+
+assert_absent() {
+    if grep -qF -- "$1" "$2"; then
+        echo "Unexpected '$1' in $2" >&2
+        return 1
+    else
+        [[ $? == 1 ]]
+    fi
+}
+
 cat > sway.conf <<'CONFIG'
 xwayland disable
 output HEADLESS-1 mode 1440x900 position 0,0 scale 1.8
@@ -49,7 +59,10 @@ set -eu
 printf '%s\n' "$*" >> calls
 [[ $* != *--no-damage* && $* != *--capture-backend* ]] || { echo "expected automatic backend selection" >&2; exit 1; }
 [[ ${@: -2:1} == -f && ${!#} == *.mp4 ]] || exit 2
-if [[ -e fail ]]; then exit 7; fi
+if [[ -e fail ]]; then
+    printf 'warning: falling back to normal mode\nerror: cannot open encoder\n0 fps\n' >&2
+    exit 7
+fi
 if [[ -e crash ]]; then
     trap 'echo partial > "${!#}"; touch child-stopped; exit 0' INT
     touch ready
@@ -113,6 +126,7 @@ for mode in 1 2 crash fail; do
             wait "$owner" 2>/dev/null || [[ $? == 137 ]]
             for i in {1..100}; do [[ -e child-stopped ]] && break; sleep 0.02; done
             [[ -e child-stopped && ! -e notices ]]
+            rm ready
             kill "$bg"
             echo "PASS: recorder interrupted on owner death"
             continue
@@ -251,6 +265,7 @@ for TARGET in 1 2; do
     file=$(sed -n 's/^.*录屏已保存到 //p' notices)
     [[ $file == "$HOME"/Videos/woom/*.mp4 && -s $file ]]
     if [[ $WLR_RENDERER == pixman ]]; then
+        rm ready
         grep -F -- "--output=HEADLESS-$TARGET --max-fps 60 --bitrate 5000000B -f $HOME/Videos/woom/" calls
         grep -qx finished "$file"
     else
@@ -272,7 +287,7 @@ if [[ $WLR_RENDERER == pixman ]]; then
 line = "A"
 
 [recording]
-directory = "~/my clips/sub dir"
+directory = "~//my clips/sub dir"
 filename = "Woom-{mode}-{date}_{time}"
 max_fps = 30
 codec = "h264"
@@ -323,7 +338,8 @@ TOML
     if "$1" --record-full 2>bad.err; then exit 1; fi
     grep -q 'recording.max_fps' bad.err
     grep -q '录屏失败：' notices
-    ! grep -q $'\x1b' notices
+    grep -qF -- '--check-config' notices
+    assert_absent $'\x1b' notices
     rm notices bad.err
     # Freeze mode must stay unaffected by a bad [recording] section when TOML syntax is valid.
     cat > "$cfg" <<'TOML'
@@ -337,7 +353,7 @@ TOML
     sleep 0.3
     wtype -k Escape -s 100
     wait "$demo"
-    ! grep -q 'Using default shortcuts' freeze.err
+    assert_absent 'Using default shortcuts' freeze.err
     rm freeze.err
     kill "$bg"
     echo "PASS: config snapshot, mid-recording corruption, section isolation, quiet save"
@@ -398,6 +414,9 @@ TOML
     touch fail
     if "$1" --record-full 2>/dev/null; then exit 1; fi
     grep -q '录屏失败：' notices
+    grep -qF 'cannot open encoder' notices
+    assert_absent 'falling back' notices
+    assert_absent '--check-config' notices
     rm fail notices
 
     # Unwritable directory (blocked by regular file) fails and notifies.
@@ -450,7 +469,7 @@ TOML
             [[ $(magick hud.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.r>0.45]' info:) == 1 ]]
         else
             [[ $(magick hud.png -format '%[fx:p{243,33}.b>0.9 && p{75,55}.b>0.9]' info:) == 1 ]]
-            ! grep -q 'woom-recording-hud' client.log
+            assert_absent 'woom-recording-hud' client.log
         fi
         # Frozen snapshot must always hide any active HUD elements.
         timeout 3s "$1" &
@@ -471,7 +490,15 @@ TOML
     done
     kill "$bg"
 else
-    # GPU mode: verify custom directory, filename template, max_fps, bitrate, cursor off, and quiet save.
+    # Record the exact options sent to the real encoder. A target bitrate is not a file-size guarantee.
+    export REAL_RECORDER
+    REAL_RECORDER=$(command -v wl-screenrec)
+    cat > wl-screenrec <<'WRAPPER'
+#!/bin/bash
+printf '%s\n' "$@" > args
+exec "$REAL_RECORDER" "$@"
+WRAPPER
+    chmod +x wl-screenrec
     cat > "$cfg" <<'TOML'
 [recording]
 directory = "~/custom clips"
@@ -493,6 +520,13 @@ TOML
         sleep 0.05
     done
     "$1" --status | jq -e '.state == "recording"' || { tail -30 client.log; exit 1; }
+    # Move Woom's own crosshair so the compositor has new frames even with --no-cursor.
+    timeout 5s "$1" --region &
+    demo=$!
+    sleep 0.25
+    TARGET=2 RECORD_MOTION=1 "$2" --ignored
+    wtype -k Escape -s 100
+    wait "$demo"
     kill "$bg"
     swaybg -c '#00ff00' &
     bg=$!
@@ -505,7 +539,22 @@ TOML
     actual=$(ffprobe -v error -show_entries stream=width,height -of csv=p=0:s=x "${files[0]}")
     [[ $actual == 640x480 ]] || { echo "Expected 640x480, got $actual"; exit 1; }
     kill "$bg"
-    echo "PASS: GPU custom config (30fps, 20Mbps, custom dir/filename, no cursor, quiet save)"
+    printf '%s\n' --output=HEADLESS-2 --max-fps 30 --bitrate 2500000B --no-cursor -f "${files[0]}" | diff -u - args
+    ffmpeg -v error -xerror -i "${files[0]}" -fps_mode passthrough -enc_time_base demux -f null -
+    ffprobe -v error -show_entries frame=best_effort_timestamp_time -of csv=p=0 "${files[0]}" |
+        awk -F, '
+            /^[0-9]/ {
+                if (!n) first=$1
+                else if ($1 <= last) invalid=1
+                n++
+                last=$1
+            }
+            END {
+                print n, "frames in", last-first, "seconds"
+                # Allow for rounding at the start and end of the clip.
+                exit (invalid || n < 10 || n > (last-first)*30+2)
+            }'
+    echo "PASS: GPU custom path, encoder arguments, decodable video, frame count within cap, quiet save"
 fi
 
 kill "$keyboard" 2>/dev/null || true

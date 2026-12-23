@@ -99,6 +99,21 @@ fn config_commands_work_without_wayland_and_preserve_edits() {
         );
     }
 
+    // Quoted TOML keys can contain control characters after decoding.
+    fs::write(
+        &path,
+        r#"[recording]
+"\u001b[31m坏键\n" = 1
+"#,
+    )
+    .unwrap();
+    let escaped = run(&["--check-config"]);
+    assert!(!escaped.status.success());
+    let error = String::from_utf8(escaped.stderr).unwrap();
+    assert!(!error.contains('\x1b'));
+    assert!(error.contains("坏键"));
+    assert_eq!(error.lines().count(), 1);
+
     // Invalid TOML syntax also returns non-zero cleanly.
     fs::write(&path, "[recording\nmax_fps = 30\n").unwrap();
     let syntax = run(&["--check-config"]);
@@ -142,7 +157,12 @@ fn recording_entry_validates_config_and_notifies_without_ansi() {
     // 1. Invalid [recording] rejects --record and --record-full with plain-text notification.
     fs::write(
         &cfg,
-        "[recording]\ndirectory = '~/never-created'\nmax_fps = 999\ncodec = 'avc'\n",
+        r#"[recording]
+"\u001b[31m" = 1
+directory = '~/never-created'
+max_fps = 999
+codec = 'avc'
+"#,
     )
     .unwrap();
     for flag in ["--record", "--record-full"] {
@@ -160,10 +180,13 @@ fn recording_entry_validates_config_and_notifies_without_ansi() {
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(stderr.contains("recording.max_fps"));
         assert!(stderr.contains("recording.codec"));
+        assert!(stderr.contains("--check-config"));
         assert!(!stderr.contains('\x1b'));
         let notice = fs::read_to_string(&notices).unwrap();
         assert!(notice.contains("录屏失败："));
         assert!(notice.contains("--check-config"));
+        assert_eq!(notice.lines().count(), 1);
+        assert!(!notice.contains("recording.codec"));
         assert!(!notice.contains('\x1b'));
         assert!(!root.join("never-created").exists());
     }

@@ -1,16 +1,12 @@
 use crate::{
     App, CopyAction, Selection,
     annotations::Width,
-    config::{
-        self, Diagnostic, EXAMPLE, check_top_level, describe_value, format_diagnostics,
-        parse_int_in_range,
-    },
+    cli::format_diagnostics,
+    config::{self, Diagnostic, EXAMPLE, check_top_level, describe_value, parse_int_in_range},
     panel::Panel,
     view,
 };
 use std::{
-    collections::BTreeMap,
-    fs,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -154,49 +150,16 @@ pub struct Bindings {
     pub copy_exit: Vec<Trigger>,
 }
 
-const SINGLE_KEY_ACTIONS: [&str; 12] = [
-    "arrow",
-    "line",
-    "rectangle",
-    "ellipse",
-    "spotlight",
-    "lock",
-    "cursor",
-    "reset",
-    "undo",
-    "ctrl_undo",
-    "ctrl_redo",
-    "region",
-];
-
-const KNOWN_KEYBINDINGS: [&str; 15] = [
-    "arrow",
-    "line",
-    "rectangle",
-    "ellipse",
-    "stroke_width",
-    "spotlight",
-    "lock",
-    "cursor",
-    "reset",
-    "undo",
-    "ctrl_undo",
-    "ctrl_redo",
-    "region",
-    "copy",
-    "copy_exit",
-];
-
 impl Bindings {
     pub fn load() -> Self {
         let Some(path) = config::config_path() else {
             return Self::default();
         };
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+        let text = match config::read_file(&path) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Self::default(),
             Err(e) => {
-                eprintln!("Woom: {}: {e}. Using default shortcuts.", path.display());
+                eprintln!("Woom: {e:#}. Using default shortcuts.");
                 return Self::default();
             }
         };
@@ -250,7 +213,7 @@ impl Bindings {
 
         for (key, _) in overrides {
             let name = key.get_ref().as_ref();
-            if !KNOWN_KEYBINDINGS.contains(&name) {
+            if !default_keys.contains_key(name) {
                 diagnostics.push(Diagnostic::new(
                     Some(key.span()),
                     Some(format!("keybindings.{name}")),
@@ -273,7 +236,6 @@ impl Bindings {
         };
 
         let mut used: Vec<(Key, bool, &'static str)> = Vec::new();
-        let mut bound = BTreeMap::new();
         let mut bind = |name: &'static str| -> Option<Key> {
             let (value, span) = lookup(name);
             let full = format!("keybindings.{name}");
@@ -318,11 +280,18 @@ impl Bindings {
             Some(key)
         };
 
-        for name in SINGLE_KEY_ACTIONS {
-            if let Some(key) = bind(name) {
-                bound.insert(name, key);
-            }
-        }
+        let arrow = bind("arrow");
+        let line = bind("line");
+        let rectangle = bind("rectangle");
+        let ellipse = bind("ellipse");
+        let spotlight = bind("spotlight");
+        let lock = bind("lock");
+        let cursor = bind("cursor");
+        let reset = bind("reset");
+        let undo = bind("undo");
+        let ctrl_undo = bind("ctrl_undo");
+        let ctrl_redo = bind("ctrl_redo");
+        let region = bind("region");
         // Older configs may use W for a tool or copy. An implicit shortcut yields to those.
         let mut stroke_width = if default_width {
             None
@@ -407,18 +376,18 @@ impl Bindings {
         }
         Some(Self {
             initial_width: Width::default(),
-            arrow: bound["arrow"],
-            line: bound["line"],
-            rectangle: bound["rectangle"],
-            ellipse: bound["ellipse"],
-            spotlight: bound["spotlight"],
-            lock: bound["lock"],
-            cursor: bound["cursor"],
-            reset: bound["reset"],
-            undo: bound["undo"],
-            ctrl_undo: bound["ctrl_undo"],
-            ctrl_redo: bound["ctrl_redo"],
-            region: bound["region"],
+            arrow: arrow?,
+            line: line?,
+            rectangle: rectangle?,
+            ellipse: ellipse?,
+            spotlight: spotlight?,
+            lock: lock?,
+            cursor: cursor?,
+            reset: reset?,
+            undo: undo?,
+            ctrl_undo: ctrl_undo?,
+            ctrl_redo: ctrl_redo?,
+            region: region?,
             stroke_width,
             copy: copy?,
             copy_exit: copy_exit?,

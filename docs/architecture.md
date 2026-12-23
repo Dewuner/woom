@@ -8,7 +8,9 @@
 
 [cli.rs](../src/cli.rs) 解析命令，[main.rs](../src/main.rs) 分发命令。无参数启动和 `--region` 进入 [session.rs](../src/session.rs) 的 `run`，初始选区分别是整屏和等待框选。[recording.rs](../src/recording.rs) 统一管理 `--record` 和 `--record-full`，先检查当前会话的录制锁，已有录制时直接请求停止，无需重新选屏或重读配置。帮助、版本和配置命令（包括 `--check-config`）无需连接 Wayland。
 
-[config.rs](../src/config.rs) 统一管理配置路径、模板初始化、离线校验和 `[recording]` 解析，基于 `toml::de::DeTable` 保留每一层键值的源码位置（零新增依赖），在报错时输出准确行列号、完整字段名和修复提示。顶层仅允许 `[keybindings]`、`[drawing]`、`[recording]`：当整体 TOML 语法有效且顶层无未知键时，冻结模式跳过 `[recording]` 的语义错误，录制模式跳过 `[keybindings]`/`[drawing]` 的语义错误，框选录屏阶段也直接使用默认绑定而不重复读取配置。`--check-config` 汇总报告全部分区错误，校验 `directory` 语法时不强依赖 `HOME` 展开，也不创建目录或视频。
+[config.rs](../src/config.rs) 统一管理配置路径、模板初始化、离线校验和 `[recording]` 解析，基于 `toml::de::DeTable` 保留键值的源码位置。快捷键名称来自内置配置模板。[cli.rs](../src/cli.rs) 负责行列号、字段名和修复提示的显示，转义配置中的控制字符。录制出错时，桌面通知只显示第一条配置错误和 `--check-config` 提示。后端失败时优先选取日志中标明错误的一行，终端保留最多 4 KiB 的日志尾部。
+
+顶层仅允许 `[keybindings]`、`[drawing]`、`[recording]`。当整体 TOML 语法有效且顶层无未知键时，冻结模式跳过 `[recording]` 的语义错误，录制模式跳过 `[keybindings]`/`[drawing]` 的语义错误，框选录屏阶段也直接使用默认绑定而不重复读取配置。`--check-config` 汇总报告全部分区错误，校验 `directory` 语法时不强依赖 `HOME` 展开，也不创建目录或视频。
 
 `freeze` 持有本次冻结使用的 Wayland 连接、截图和图层。[input.rs](../src/input.rs) 处理座席、键盘和指针事件，`Scene::draw` 根据上次提交的状态更新画面。会话返回时释放这些资源。
 
@@ -24,13 +26,15 @@
 
 ### 录制会话
 
-同一 Wayland 显示连接的多个启动请求通过 `$XDG_RUNTIME_DIR` 下的文件锁互斥。[control.rs](../src/recording/control.rs) 在确定录制目标后绑定 Unix 流套接字，接收停止、状态查询和临时隐藏请求。所有者用 `poll` 等待请求、计时器或子进程退出。录制后端在独立进程组运行，前台 Ctrl+C 和任一录制命令发出的停止请求都由所有者通过 pidfd 向自己的 `wl-screenrec` 发送一次 SIGINT。父进程意外退出时 Linux 也会向子进程发送 SIGINT。正常停止后等待子进程退出，检查退出状态和非空文件，再发送保存通知。
+同一 Wayland 显示连接的多个启动请求通过 `$XDG_RUNTIME_DIR` 下的文件锁互斥。[control.rs](../src/recording/control.rs) 在确定录制目标后绑定 Unix 流套接字，接收停止、状态查询和临时隐藏请求。所有者用 `poll` 等待请求、计时器、前台中断或子进程退出。SIGINT 处理函数只向非阻塞的 `eventfd` 写入计数。即使信号在进入 `poll` 前到达，或由读取日志的线程收到，没有开启计时器的录制也能及时停止。进入保存状态后停止监听这个事件，避免重复中断和空转。录制后端在独立进程组运行，前台 Ctrl+C 和任一录制命令发出的停止请求都由所有者通过 pidfd 向自己的 `wl-screenrec` 发送一次 SIGINT。父进程意外退出时 Linux 也会向子进程发送 SIGINT。正常停止后等待子进程退出，检查退出状态和非空文件，再发送保存通知。
 
-空闲状态下拿到录制锁后立即读取并校验一次录制配置快照，贯穿本次录制的目录展开、文件名模板渲染、后端参数、HUD 开关和保存通知偏好；录制期间修改、删除或写坏配置文件不影响当前停止与保存。本地日期和时间通过 `libc::localtime_r` 一次取值生成，不依赖外部 `date` 命令。
+取得录制锁后读取并校验一次配置。本次录制的输出路径、后端参数、HUD 和保存通知都使用这份快照。录制期间修改、删除或写坏配置文件不影响停止与保存。
+
+[recording/output.rs](../src/recording/output.rs) 在选定目标后按路径组件展开 `~`，避免重复斜杠让后续路径覆盖主目录。文件名中的日期和时间来自同一次 `libc::localtime_r` 调用。使用 `create_new` 以 `0600` 权限创建文件，重名时依次尝试 `-1`、`-2`。
 
 让 wl-screenrec 自动选择采集后端，按配置传入 `--max-fps <1–240>`、显式单位换算的 `--bitrate <Mbps×125_000>B`（实测 `wl-screenrec 0.3.3` 的 `bytesize` 解析拒绝裸数字）、可选的 `--codec`（`auto` 省略，`h264` 映射为 `avc`，`hevc`/`av1` 同名）以及 `capture_cursor = false` 时的 `--no-cursor`。在 Hyprland 0.57.2 与 wl-screenrec 0.3.3 的实机测试中，强制 `wlr-screencopy` 时只提供 AR24，格式协商失败。自动选择 `ext-image-copy-capture` 后通过 XR24 和 VA-API 编码，空输出测试没有保存桌面画面。此后端不支持 `--no-damage`，实际帧率随画面变化。
 
-隔离 Sway 的扩展采集协议只在画面变化时交付帧，末尾持续静止的时间可能被截短。`bash tests/record.sh --gpu` 在末尾加入一次背景变化作为时间标记，验证混合缩放下的 720 × 468 和 401 × 261 视频、录制中打开和关闭 Woom 的画面变化。此测试不覆盖完全静止的末尾时长。
+隔离 Sway 的扩展采集协议只在画面变化时交付帧，末尾持续静止的时间可能被截短。`bash tests/record.sh --gpu` 在末尾加入一次背景变化作为时间标记，验证混合缩放下的 720 × 468 和 401 × 261 视频、录制中打开和关闭 Woom 的画面变化。自定义配置测试用虚拟鼠标移动 Woom 绘制的十字光标，核对后端参数、解码、帧时间戳和总帧数。测试不覆盖完全静止的末尾时长、实际码率或不同驱动对桌面指针的处理。
 
 ### 录制提示
 

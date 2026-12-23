@@ -66,11 +66,12 @@ codec = "auto"
 
 # Target video bitrate in Mbps (1-500, default 40).
 # Higher values generally preserve more detail and increase file size.
-# At 20 Mbps, one minute of continuous motion is up to about 150 MB
-# (static screens are usually much smaller).
+# At an average of 20 Mbps, a minute of video is about 150 MB.
+# Actual size varies with the encoder and how much changes on screen.
 bitrate_mbps = 40
 
 # Capture the desktop pointer (default true).
+# Cursors drawn by applications remain part of the image.
 capture_cursor = true
 
 # Show a desktop notification after saving (default true).

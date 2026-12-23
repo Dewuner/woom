@@ -1,7 +1,5 @@
 use std::{
-    env,
-    ffi::OsStr,
-    fs,
+    env, fs,
     io::Write,
     ops::Range,
     path::{Path, PathBuf},
@@ -10,7 +8,10 @@ use std::{
 use anyhow::{Context, Result};
 use toml::de::{DeInteger, DeTable, DeValue};
 
-use crate::{bindings, cli};
+use crate::{
+    bindings, cli,
+    recording::output::{validate_directory, validate_filename},
+};
 
 pub const EXAMPLE: &str = include_str!("../assets/config.example.toml");
 
@@ -18,7 +19,6 @@ pub const MIN_FPS: u16 = 1;
 pub const MAX_FPS: u16 = 240;
 pub const MIN_BITRATE_MBPS: u16 = 1;
 pub const MAX_BITRATE_MBPS: u16 = 500;
-const MAX_EXPANDED_FILENAME_BYTES: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
@@ -26,17 +26,6 @@ pub enum Codec {
     H264,
     Hevc,
     Av1,
-}
-
-impl Codec {
-    pub fn cli_value(self) -> Option<&'static str> {
-        match self {
-            Self::Auto => None,
-            Self::H264 => Some("avc"),
-            Self::Hevc => Some("hevc"),
-            Self::Av1 => Some("av1"),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +75,15 @@ impl RecordingConfig {
         let Some(path) = config_path() else {
             return Ok(Self::default());
         };
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        let Some(text) = read_file(&path)? else {
+            return Ok(Self::default());
         };
-        Self::parse(&text).map_err(|diags| {
-            let detail = format_diagnostics(&path, &text, &diags, false);
-            anyhow::anyhow!("{detail}")
+        Self::parse(&text).map_err(|mut diags| {
+            // The desktop notification shows only the first diagnostic.
+            if let Some(first) = diags.first_mut() {
+                first.message.push_str(" (run `woom --check-config`)");
+            }
+            anyhow::Error::msg(cli::format_diagnostics(&path, &text, &diags, false))
         })
     }
 
@@ -111,60 +101,6 @@ impl RecordingConfig {
             Err(diagnostics)
         }
     }
-
-    pub fn resolve_directory(&self) -> Result<PathBuf> {
-        self.resolve_directory_with_home(env::var_os("HOME").as_deref())
-    }
-
-    pub fn resolve_directory_with_home(&self, home: Option<&OsStr>) -> Result<PathBuf> {
-        if self.directory == "~" {
-            return home_dir(home);
-        }
-        if let Some(rest) = self.directory.strip_prefix("~/") {
-            let base = home_dir(home)?;
-            return Ok(if rest.is_empty() {
-                base
-            } else {
-                base.join(rest)
-            });
-        }
-        Ok(PathBuf::from(&self.directory))
-    }
-
-    pub fn render_filename(&self, date: &str, time: &str, mode: cli::Recording) -> String {
-        let mode = match mode {
-            cli::Recording::Region => "region",
-            cli::Recording::Full => "full",
-        };
-        expand_filename(&self.filename, date, time, mode)
-    }
-
-    pub fn bitrate_arg(&self) -> String {
-        format!("{}B", u64::from(self.bitrate_mbps) * 125_000)
-    }
-
-    pub fn backend_args(&self) -> Vec<String> {
-        let mut args = vec![
-            "--max-fps".into(),
-            self.max_fps.to_string(),
-            "--bitrate".into(),
-            self.bitrate_arg(),
-        ];
-        if let Some(codec) = self.codec.cli_value() {
-            args.push("--codec".into());
-            args.push(codec.into());
-        }
-        if !self.capture_cursor {
-            args.push("--no-cursor".into());
-        }
-        args
-    }
-}
-
-fn home_dir(home: Option<&OsStr>) -> Result<PathBuf> {
-    let home = PathBuf::from(home.context("missing HOME")?);
-    anyhow::ensure!(home.is_absolute(), "invalid HOME");
-    Ok(home)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,51 +144,31 @@ pub fn config_path() -> Option<PathBuf> {
     Some(dir?.join("woom/config.toml"))
 }
 
+pub(crate) fn read_file(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", cli::display_path(path))),
+    }
+}
+
 pub fn init_config() -> Result<()> {
     let path = config_path().context("set XDG_CONFIG_HOME or HOME to create a config file")?;
     let dir = path.parent().unwrap();
-    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", cli::display_path(dir)))?;
     let mut file = fs::File::create_new(&path).with_context(|| {
         format!(
             "cannot create {} (existing files are never overwritten)",
-            path.display()
+            cli::display_path(&path)
         )
     })?;
     file.write_all(EXAMPLE.as_bytes())
-        .with_context(|| format!("cannot write {}", path.display()))?;
+        .with_context(|| format!("cannot write {}", cli::display_path(&path)))?;
     println!(
         "Created {}. Edit it and reopen Woom to apply changes.",
-        path.display()
+        cli::display_path(&path)
     );
     Ok(())
-}
-
-pub fn check_config(stdout_tty: bool, stderr_tty: bool) -> Result<bool> {
-    let path = config_path().context("set XDG_CONFIG_HOME or HOME to locate the config file")?;
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let (ok, accent, reset) = colors(stdout_tty);
-            println!(
-                "{ok}No config file{reset} at {accent}{}{reset}; using defaults. Run `woom --init-config` to create one.",
-                path.display()
-            );
-            return Ok(true);
-        }
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
-    };
-    let diagnostics = validate_all(&text);
-    if diagnostics.is_empty() {
-        let (ok, accent, reset) = colors(stdout_tty);
-        println!("{ok}Config OK:{reset} {accent}{}{reset}", path.display());
-        Ok(true)
-    } else {
-        eprintln!(
-            "{}",
-            format_diagnostics(&path, &text, &diagnostics, stderr_tty)
-        );
-        Ok(false)
-    }
 }
 
 pub fn validate_all(text: &str) -> Vec<Diagnostic> {
@@ -369,28 +285,8 @@ fn parse_recording_section(
                     }
                 }
             }
-            "capture_cursor" => match value.get_ref().as_bool() {
-                Some(flag) => cfg.capture_cursor = flag,
-                None => diagnostics.push(Diagnostic::new(
-                    Some(value.span()),
-                    Some(full),
-                    format!(
-                        "expected a boolean (true or false), got {}",
-                        describe_value(value.get_ref())
-                    ),
-                )),
-            },
-            "notify_on_save" => match value.get_ref().as_bool() {
-                Some(flag) => cfg.notify_on_save = flag,
-                None => diagnostics.push(Diagnostic::new(
-                    Some(value.span()),
-                    Some(full),
-                    format!(
-                        "expected a boolean (true or false), got {}",
-                        describe_value(value.get_ref())
-                    ),
-                )),
-            },
+            "capture_cursor" => set_bool(&mut cfg.capture_cursor, value, full, diagnostics),
+            "notify_on_save" => set_bool(&mut cfg.notify_on_save, value, full, diagnostics),
             "hud" => parse_hud_section(value.get_ref(), value.span(), &mut cfg.hud, diagnostics),
             _ => diagnostics.push(Diagnostic::new(
                 Some(key.span()),
@@ -400,6 +296,25 @@ fn parse_recording_section(
         }
     }
     cfg
+}
+
+fn set_bool(
+    option: &mut bool,
+    value: &toml::Spanned<DeValue<'_>>,
+    field: String,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    match value.get_ref().as_bool() {
+        Some(flag) => *option = flag,
+        None => diagnostics.push(Diagnostic::new(
+            Some(value.span()),
+            field,
+            format!(
+                "expected a boolean (true or false), got {}",
+                describe_value(value.get_ref())
+            ),
+        )),
+    }
 }
 
 fn parse_hud_section(
@@ -423,28 +338,8 @@ fn parse_hud_section(
         let name = key.get_ref().as_ref();
         let full = format!("recording.hud.{name}");
         match name {
-            "timer" => match val.get_ref().as_bool() {
-                Some(flag) => hud.timer = flag,
-                None => diagnostics.push(Diagnostic::new(
-                    Some(val.span()),
-                    Some(full),
-                    format!(
-                        "expected a boolean (true or false), got {}",
-                        describe_value(val.get_ref())
-                    ),
-                )),
-            },
-            "corners" => match val.get_ref().as_bool() {
-                Some(flag) => hud.corners = flag,
-                None => diagnostics.push(Diagnostic::new(
-                    Some(val.span()),
-                    Some(full),
-                    format!(
-                        "expected a boolean (true or false), got {}",
-                        describe_value(val.get_ref())
-                    ),
-                )),
-            },
+            "timer" => set_bool(&mut hud.timer, val, full, diagnostics),
+            "corners" => set_bool(&mut hud.corners, val, full, diagnostics),
             _ => diagnostics.push(Diagnostic::new(
                 Some(key.span()),
                 Some(full),
@@ -486,223 +381,6 @@ pub(crate) fn describe_value(value: &DeValue<'_>) -> String {
         DeValue::Datetime(dt) => format!("datetime {dt}"),
         DeValue::Array(_) => "array".into(),
         DeValue::Table(_) => "table".into(),
-    }
-}
-
-fn validate_directory(raw: &str) -> std::result::Result<(), String> {
-    if raw.is_empty() || raw.trim().is_empty() {
-        return Err(
-            r#"cannot be empty (use an absolute path or a path starting with "~/")"#.into(),
-        );
-    }
-    if raw != raw.trim() {
-        return Err(format!(
-            "value {raw:?} has leading or trailing whitespace (remove extra spaces)"
-        ));
-    }
-    if raw.contains('\0') {
-        return Err("cannot contain NUL characters".into());
-    }
-    if raw.starts_with('/') || raw == "~" || raw.starts_with("~/") {
-        return Ok(());
-    }
-    if raw.starts_with('~') {
-        return Err(format!(
-            r#"value {raw:?} is unsupported (only "~/" is expanded, not "~user")"#
-        ));
-    }
-    Err(format!(
-        r#"value {raw:?} must be an absolute path or start with "~/""#
-    ))
-}
-
-fn validate_filename(raw: &str) -> std::result::Result<(), String> {
-    if raw.is_empty() || raw.trim().is_empty() {
-        return Err(r#"cannot be empty (example: "{date}_{time}")"#.into());
-    }
-    if raw != raw.trim() {
-        return Err(format!(
-            "value {raw:?} has leading or trailing whitespace (remove extra spaces)"
-        ));
-    }
-    if raw.chars().any(char::is_control) {
-        return Err(format!("value {raw:?} cannot contain control characters"));
-    }
-    if raw.contains('/') || raw.contains('\\') {
-        return Err(format!(
-            "value {raw:?} cannot contain path separators (set recording.directory for folders)"
-        ));
-    }
-    if raw == "." || raw == ".." {
-        return Err(format!(r#"value {raw:?} cannot be "." or "..""#));
-    }
-    if raw.to_ascii_lowercase().ends_with(".mp4") {
-        return Err(format!(
-            r#"value {raw:?} should not include the ".mp4" extension (remove ".mp4"; Woom adds it automatically)"#
-        ));
-    }
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'{' => {
-                let start = i + 1;
-                let mut end = start;
-                while end < bytes.len() && bytes[end] != b'}' {
-                    if bytes[end] == b'{' {
-                        return Err(format!(
-                            "unmatched '{{' in {raw:?} (allowed placeholders: {{date}}, {{time}}, {{mode}})"
-                        ));
-                    }
-                    end += 1;
-                }
-                if end == bytes.len() {
-                    return Err(format!(
-                        "unmatched '{{' in {raw:?} (allowed placeholders: {{date}}, {{time}}, {{mode}})"
-                    ));
-                }
-                let name = &raw[start..end];
-                if !matches!(name, "date" | "time" | "mode") {
-                    return Err(format!(
-                        "unknown placeholder \"{{{name}}}\" in {raw:?} (allowed placeholders: {{date}}, {{time}}, {{mode}})"
-                    ));
-                }
-                i = end + 1;
-            }
-            b'}' => {
-                return Err(format!(
-                    "unmatched '}}' in {raw:?} (allowed placeholders: {{date}}, {{time}}, {{mode}})"
-                ));
-            }
-            _ => i += 1,
-        }
-    }
-    let sample = expand_filename(raw, "2026-12-22", "15-30-00", "region");
-    if sample.len() > MAX_EXPANDED_FILENAME_BYTES {
-        return Err(format!(
-            "expanded filename is too long ({} bytes, maximum is {MAX_EXPANDED_FILENAME_BYTES})",
-            sample.len()
-        ));
-    }
-    if sample == "." || sample == ".." {
-        return Err(format!(
-            r#"expanded value {sample:?} cannot be "." or "..""#
-        ));
-    }
-    Ok(())
-}
-
-fn expand_filename(template: &str, date: &str, time: &str, mode: &str) -> String {
-    let mut out = String::with_capacity(template.len() + 24);
-    let mut rest = template;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
-            out.push('{');
-            rest = after;
-            continue;
-        };
-        match &after[..close] {
-            "date" => out.push_str(date),
-            "time" => out.push_str(time),
-            "mode" => out.push_str(mode),
-            other => {
-                out.push('{');
-                out.push_str(other);
-                out.push('}');
-            }
-        }
-        rest = &after[close + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-pub(crate) fn format_diagnostics(
-    path: &Path,
-    text: &str,
-    diagnostics: &[Diagnostic],
-    terminal: bool,
-) -> String {
-    let color = cli::use_color(terminal);
-    let (loc_style, field_style, err_style, reset) = if color {
-        ("\x1b[1;33m", "\x1b[1;36m", "\x1b[1;31m", "\x1b[0m")
-    } else {
-        ("", "", "", "")
-    };
-    let mut lines = Vec::with_capacity(diagnostics.len());
-    for diag in diagnostics {
-        let mut line = String::new();
-        if let Some(span) = &diag.span {
-            let (row, col) = line_col(text, span.start);
-            line.push_str(&format!(
-                "{loc_style}{}:{row}:{col}{reset}: ",
-                path.display()
-            ));
-        } else {
-            line.push_str(&format!("{loc_style}{}{reset}: ", path.display()));
-        }
-        line.push_str(&format!("{err_style}error{reset}: "));
-        if let Some(field) = &diag.field {
-            line.push_str(&format!("{field_style}{field}{reset}: "));
-        }
-        line.push_str(&diag.message);
-        lines.push(line);
-    }
-    lines.join("\n")
-}
-
-fn colors(terminal: bool) -> (&'static str, &'static str, &'static str) {
-    if cli::use_color(terminal) {
-        ("\x1b[1;32m", "\x1b[33m", "\x1b[0m")
-    } else {
-        ("", "", "")
-    }
-}
-
-fn line_col(text: &str, offset: usize) -> (usize, usize) {
-    let offset = offset.min(text.len());
-    let prefix = &text[..offset];
-    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-    let col = prefix
-        .rsplit_once('\n')
-        .map_or(prefix, |(_, tail)| tail)
-        .chars()
-        .count()
-        + 1;
-    (line, col)
-}
-
-pub fn short_error_summary(err: &anyhow::Error) -> String {
-    let full = format!("{err:#}");
-    let first = full.lines().next().unwrap_or(&full).trim();
-    if full.lines().count() > 1 {
-        format!("{first} (and more; run `woom --check-config`)")
-    } else {
-        first.to_owned()
-    }
-}
-
-pub fn local_date_time() -> Result<(String, String)> {
-    // SAFETY: `time` and `localtime_r` operate on stack-allocated C structs with no shared global buffer.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        if now == -1 {
-            return Err(std::io::Error::last_os_error()).context("failed to read local time");
-        }
-        let mut tm = std::mem::zeroed::<libc::tm>();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return Err(std::io::Error::last_os_error()).context("failed to convert local time");
-        }
-        let date = format!(
-            "{:04}-{:02}-{:02}",
-            tm.tm_year + 1900,
-            tm.tm_mon + 1,
-            tm.tm_mday
-        );
-        let time = format!("{:02}-{:02}-{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
-        Ok((date, time))
     }
 }
 
@@ -834,76 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn backend_args_and_filename_rendering_cover_all_options() {
-        let cfg = RecordingConfig::parse(
-            r#"
-[recording]
-directory = "/tmp/my videos"
-filename = "Woom-{mode}-{date}_{time}"
-max_fps = 240
-codec = "h264"
-bitrate_mbps = 20
-capture_cursor = false
-notify_on_save = false
-
-[recording.hud]
-timer = false
-corners = true
-"#,
-        )
-        .unwrap();
-        assert_eq!(
-            cfg.backend_args(),
-            vec![
-                "--max-fps",
-                "240",
-                "--bitrate",
-                "2500000B",
-                "--codec",
-                "avc",
-                "--no-cursor",
-            ]
-        );
-        assert_eq!(
-            cfg.render_filename("2026-12-22", "15-30-00", cli::Recording::Region),
-            "Woom-region-2026-12-22_15-30-00"
-        );
-        assert_eq!(
-            cfg.render_filename("2026-12-22", "15-30-00", cli::Recording::Full),
-            "Woom-full-2026-12-22_15-30-00"
-        );
-        assert_eq!(
-            cfg.resolve_directory_with_home(None).unwrap(),
-            PathBuf::from("/tmp/my videos")
-        );
-
-        let home_cfg = RecordingConfig::default();
-        assert_eq!(
-            home_cfg
-                .resolve_directory_with_home(Some(OsStr::new("/home/tester")))
-                .unwrap(),
-            PathBuf::from("/home/tester/Videos/woom")
-        );
-        assert!(home_cfg.resolve_directory_with_home(None).is_err());
-        assert_eq!(
-            home_cfg.backend_args(),
-            vec!["--max-fps", "60", "--bitrate", "5000000B"]
-        );
-
-        for (codec, expected) in [
-            ("auto", None),
-            ("h264", Some("avc")),
-            ("hevc", Some("hevc")),
-            ("av1", Some("av1")),
-        ] {
-            let parsed =
-                RecordingConfig::parse(&format!("[recording]\ncodec = '{codec}'\n")).unwrap();
-            assert_eq!(parsed.codec.cli_value(), expected);
-        }
-    }
-
-    #[test]
-    fn boundary_values_and_local_time_work() {
+    fn accept_recording_limits() {
         for (fps, bitrate) in [(1, 1), (240, 500)] {
             let parsed = RecordingConfig::parse(&format!(
                 "[recording]\nmax_fps = {fps}\nbitrate_mbps = {bitrate}\ndirectory = '~'\n"
@@ -911,19 +520,6 @@ corners = true
             .unwrap();
             assert_eq!(parsed.max_fps, fps);
             assert_eq!(parsed.bitrate_mbps, bitrate);
-            assert_eq!(
-                parsed
-                    .resolve_directory_with_home(Some(OsStr::new("/home/u")))
-                    .unwrap(),
-                PathBuf::from("/home/u")
-            );
         }
-        let (date, time) = local_date_time().unwrap();
-        assert_eq!(date.len(), 10);
-        assert_eq!(time.len(), 8);
-        assert_eq!(&date[4..5], "-");
-        assert_eq!(&date[7..8], "-");
-        assert_eq!(&time[2..3], "-");
-        assert_eq!(&time[5..6], "-");
     }
 }
