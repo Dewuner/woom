@@ -1,6 +1,6 @@
 [package]
 name = "woom"
-version = "0.8.0-preview.4"
+version = "0.8.0"
 edition = "2024"
 description = "Freeze, zoom, annotate and record a display or region on Hyprland"
 
