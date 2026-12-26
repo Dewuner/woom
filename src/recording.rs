@@ -1,3 +1,4 @@
+mod actions;
 mod control;
 pub(crate) mod output;
 
@@ -45,7 +46,7 @@ enum Source {
 
 struct Saved {
     path: PathBuf,
-    notify: bool,
+    config: RecordingConfig,
 }
 
 fn notify(message: &str) {
@@ -59,8 +60,8 @@ pub fn toggle(mode: Recording) -> Result<()> {
     match &result {
         Ok(None) => return Ok(()),
         Ok(Some(saved)) => {
-            if saved.notify {
-                notify(&format!("录屏已保存到 {}", display_path(&saved.path)));
+            if let Err(e) = actions::after_save(&saved.path, &saved.config) {
+                eprintln!("Woom: recording saved, post-save actions unavailable: {e}");
             }
         }
         Err(e) => {
@@ -86,10 +87,7 @@ fn run(mode: Recording) -> Result<Option<Saved>> {
     };
     let mut control = Control::bind()?;
     let path = record(mode, source, &mut control, &config)?;
-    Ok(Some(Saved {
-        path,
-        notify: config.notify_on_save,
-    }))
+    Ok(Some(Saved { path, config }))
 }
 
 fn record(

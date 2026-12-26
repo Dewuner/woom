@@ -16,6 +16,15 @@ env -i PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" HOME="$tmp" XDG_RUNTI
     bash -euo pipefail -s "$binary" "$pointer" <<'SESSION'
 cd "$HOME"
 
+wait_for_file() {
+    for i in {1..100}; do
+        [[ -s $1 ]] && return 0
+        sleep 0.02
+    done
+    echo "Timed out waiting for $1" >&2
+    return 1
+}
+
 assert_absent() {
     if grep -qF -- "$1" "$2"; then
         echo "Unexpected '$1' in $2" >&2
@@ -197,6 +206,7 @@ for mode in 1 2 crash fail; do
     fi
     wait "$owner" || { tail -30 client.log; exit 1; }
     [[ $("$1" --status | jq -r .state) == idle ]]
+    wait_for_file notices
     [[ $(wc -l < notices) == 1 ]]
     file=$(sed -n 's/^.*录屏已保存到 //p' notices)
     [[ $file == "$HOME"/Videos/woom/*.mp4 && -s $file ]]
@@ -261,6 +271,7 @@ for TARGET in 1 2; do
     sleep 0.4
     CURSOR=invalid timeout 2s "$1" "$stop"
     wait "$owner" || { tail -30 client.log; exit 1; }
+    wait_for_file notices
     [[ $("$1" --status | jq -r .state) == idle && $(wc -l < notices) == 1 ]]
     file=$(sed -n 's/^.*录屏已保存到 //p' notices)
     [[ $file == "$HOME"/Videos/woom/*.mp4 && -s $file ]]
@@ -385,6 +396,7 @@ TOML
     timeout 2s "$1" --record
     wait "$owner"
     grep -F -- "--output=HEADLESS-2 --max-fps 60 --bitrate 1250000B --codec hevc -f $HOME/fixed out/demo.mp4" calls
+    wait_for_file notices
     grep -q "录屏已保存到 $HOME/fixed out/demo.mp4" notices
     rm notices
 
@@ -489,6 +501,66 @@ TOML
         echo "PASS: HUD combo timer=$timer corners=$corners"
     done
     kill "$bg"
+
+    # Hold one notification open across the next save, then act on the older one.
+    printf '%s\n' '#!/bin/sh' 'for file do :; done' 'echo video > "$file"' > wl-screenrec
+    cat > notify-send <<'MOCK'
+#!/bin/sh
+echo "$*" >> notices
+if [ "$ACTION" = wait ]; then cat response; else echo "$ACTION"; fi
+MOCK
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" > selected' > reveal
+    printf '%s\n' '#!/bin/sh' 'echo "$*" > dbus-call; exit 1' > gdbus
+    printf '%s\n' '#!/bin/sh' 'echo "$1" > folder' > xdg-open
+    chmod +x reveal gdbus xdg-open
+    cat > "$cfg" <<'TOML'
+[recording]
+directory = "~/my clips"
+filename = "录 #1 100% & $(touch injected)"
+reveal_command = ["reveal", "one arg", "{file}"]
+TOML
+    mkfifo response
+    wl-copy original
+    ACTION=wait timeout 2s "$1" --record-full
+    wait_for_file notices
+    grep -qF -- '-A default=Reveal -A copy=Copy -A reveal=Reveal' notices
+    grep -qF '&amp;' notices
+    [[ $(wl-paste -n) == original && $("$1" --status | jq -r .state) == idle ]]
+    rm notices
+    sed -i '/reveal_command/d' "$cfg"
+    ACTION=copy "$1" --record-full
+    check_clipboard() {
+        for i in {1..100}; do
+            if wl-paste -n -t text/uri-list 2>/dev/null | cmp -s - <(printf '%s\r\n' "$1"); then return 0; fi
+            sleep 0.02
+        done
+        echo "Missing clipboard URI $1" >&2
+        return 1
+    }
+    uri="file://$HOME/my%20clips/%E5%BD%95%20%231%20100%25%20%26%20%24%28touch%20injected%29"
+    check_clipboard "$uri-1.mp4"
+    timeout 2s sh -c 'echo default > response'
+    wait_for_file selected
+    printf '%s\n' 'one arg' "$HOME/my clips/录 #1 100% & \$(touch injected).mp4" | diff - selected
+    [[ ! -e injected && ! -e dbus-call ]]
+    ACTION=reveal "$1" --record-full
+    wait_for_file folder
+    grep -qF "ShowItems ['$uri-2.mp4']" dbus-call
+    [[ $(cat folder) == "$HOME/my clips" ]]
+    check_clipboard "$uri-1.mp4"
+    rm notices
+    printf 'notify_on_save = false\ncopy_on_save = true\n' >> "$cfg"
+    "$1" --record-full
+    check_clipboard "$uri-3.mp4"
+    [[ ! -e notices ]]
+    printf '%s\n' '#!/bin/sh' 'exit 1' > wl-copy
+    chmod +x wl-copy
+    "$1" --record-full
+    wait_for_file notices
+    grep -q '录屏已保存，但文件复制失败' notices
+    [[ -s "$HOME/my clips/录 #1 100% & \$(touch injected)-4.mp4" ]]
+    check_clipboard "$uri-3.mp4"
+    echo "PASS: Copy, Reveal, notification snapshot, folder fallback, silent auto-copy and copy failure"
 else
     # Record the exact options sent to the real encoder. A target bitrate is not a file-size guarantee.
     export REAL_RECORDER

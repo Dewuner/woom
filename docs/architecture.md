@@ -30,6 +30,8 @@
 
 取得录制锁后读取并校验一次配置。本次录制的输出路径、后端参数、HUD 和保存通知都使用这份快照。录制期间修改、删除或写坏配置文件不影响停止与保存。
 
+保存成功并释放锁后，[actions.rs](../src/recording/actions.rs) 将本次文件路径和操作参数独立传给[通知脚本](../src/recording/actions.sh)。脚本请求显示 10 秒，最多等待 12 秒，期间可以继续录制。关闭通知和自动复制时跳过脚本。Copy 只把按路径字节编码的文件 URI 交给 `wl-copy`，无需读取视频。Reveal 与通知默认操作都优先使用配置的参数数组，否则调用 FileManager1.ShowItems，失败时尝试打开父目录。通知或操作失败不改变录制结果。
+
 [recording/output.rs](../src/recording/output.rs) 在选定目标后按路径组件展开 `~`，避免重复斜杠让后续路径覆盖主目录。文件名中的日期和时间来自同一次 `libc::localtime_r` 调用。使用 `create_new` 以 `0600` 权限创建文件，重名时依次尝试 `-1`、`-2`。
 
 让 wl-screenrec 自动选择采集后端，按配置传入 `--max-fps <1–240>`、显式单位换算的 `--bitrate <Mbps×125_000>B`（实测 `wl-screenrec 0.3.3` 的 `bytesize` 解析拒绝裸数字）、可选的 `--codec`（`auto` 省略，`h264` 映射为 `avc`，`hevc`/`av1` 同名）以及 `capture_cursor = false` 时的 `--no-cursor`。在 Hyprland 0.57.2 与 wl-screenrec 0.3.3 的实机测试中，强制 `wlr-screencopy` 时只提供 AR24，格式协商失败。自动选择 `ext-image-copy-capture` 后通过 XR24 和 VA-API 编码，空输出测试没有保存桌面画面。此后端不支持 `--no-damage`，实际帧率随画面变化。

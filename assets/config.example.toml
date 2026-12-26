@@ -74,9 +74,18 @@ bitrate_mbps = 40
 # Cursors drawn by applications remain part of the image.
 capture_cursor = true
 
-# Show a desktop notification after saving (default true).
-# Recording errors are always reported.
+# Show Copy and Reveal after saving (default true). Click the body to reveal.
+# Recording errors are always reported, even with notifications disabled.
 notify_on_save = true
+
+# Automatically copy the saved file with wl-copy, even if notifications are off.
+# Default false keeps your clipboard unchanged until you click Copy.
+copy_on_save = false
+
+# Reveal normally asks the desktop file manager to select the video.
+# Optional override: program and arguments, with exactly one standalone {file}.
+# Woom passes the absolute path as one argument. No shell expansion.
+# reveal_command = ["kitty", "elio", "{file}"]
 
 # Region indicators stay outside the recorded area.
 # Full-screen recording always hides both indicators.

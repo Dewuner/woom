@@ -52,6 +52,8 @@ pub struct RecordingConfig {
     pub bitrate_mbps: u16,
     pub capture_cursor: bool,
     pub notify_on_save: bool,
+    pub copy_on_save: bool,
+    pub reveal_command: Option<Vec<String>>,
     pub hud: HudConfig,
 }
 
@@ -65,6 +67,8 @@ impl Default for RecordingConfig {
             bitrate_mbps: 40,
             capture_cursor: true,
             notify_on_save: true,
+            copy_on_save: false,
+            reveal_command: None,
             hud: HudConfig::default(),
         }
     }
@@ -287,15 +291,52 @@ fn parse_recording_section(
             }
             "capture_cursor" => set_bool(&mut cfg.capture_cursor, value, full, diagnostics),
             "notify_on_save" => set_bool(&mut cfg.notify_on_save, value, full, diagnostics),
+            "copy_on_save" => set_bool(&mut cfg.copy_on_save, value, full, diagnostics),
+            "reveal_command" => match parse_reveal_command(value.get_ref()) {
+                Ok(args) => cfg.reveal_command = Some(args),
+                Err(msg) => diagnostics.push(Diagnostic::new(Some(value.span()), Some(full), msg)),
+            },
             "hud" => parse_hud_section(value.get_ref(), value.span(), &mut cfg.hud, diagnostics),
             _ => diagnostics.push(Diagnostic::new(
                 Some(key.span()),
                 Some(full),
-                "unknown recording setting (allowed: directory, filename, max_fps, codec, bitrate_mbps, capture_cursor, notify_on_save, hud)",
+                "unknown recording setting (allowed: directory, filename, max_fps, codec, bitrate_mbps, capture_cursor, notify_on_save, copy_on_save, reveal_command, hud)",
             )),
         }
     }
     cfg
+}
+
+fn parse_reveal_command(value: &DeValue<'_>) -> Result<Vec<String>, &'static str> {
+    let DeValue::Array(items) = value else {
+        return Err(r#"expected an argument array, e.g. ["kitty", "elio", "{file}"]"#);
+    };
+    let mut args = Vec::new();
+    for item in items {
+        let arg = item
+            .get_ref()
+            .as_str()
+            .ok_or("all arguments must be strings")?;
+        if arg.contains('\0') || (arg != "{file}" && arg.contains(['{', '}'])) {
+            return Err("arguments cannot contain NUL or braces except for a standalone {file}");
+        }
+        args.push(arg.to_owned());
+    }
+    let Some(program) = args.first() else {
+        return Err("expected a program and arguments");
+    };
+    // env treats a leading NAME=value as an assignment even after "--".
+    if program.trim().is_empty()
+        || program == "{file}"
+        || program.starts_with('-')
+        || program.contains('=')
+    {
+        return Err("first item must be a program name or path");
+    }
+    if args.iter().filter(|arg| *arg == "{file}").count() != 1 {
+        return Err("include exactly one standalone {file} argument");
+    }
+    Ok(args)
 }
 
 fn set_bool(
@@ -407,6 +448,8 @@ mod tests {
         assert_eq!(minimal.filename, "{date}_{time}");
         assert!(minimal.capture_cursor);
         assert!(minimal.notify_on_save);
+        assert!(!minimal.copy_on_save);
+        assert!(minimal.reveal_command.is_none());
         assert_eq!(minimal.hud, HudConfig::default());
 
         let legacy =
@@ -416,6 +459,37 @@ mod tests {
             RecordingConfig::parse(legacy).unwrap(),
             RecordingConfig::default()
         );
+    }
+
+    #[test]
+    fn reveal_command_requires_one_file_argument() {
+        let config = RecordingConfig::parse(
+            "[recording]\ncopy_on_save = true\nreveal_command = ['kitty', 'elio', '{file}']",
+        )
+        .unwrap();
+        assert!(config.copy_on_save);
+        assert_eq!(config.reveal_command.unwrap(), ["kitty", "elio", "{file}"]);
+        for invalid in [
+            "'elio {file}'",
+            "[]",
+            "['', '{file}']",
+            "['PATH=bin', '{file}']",
+            "['-S', '{file}']",
+            "['{file}']",
+            "['elio']",
+            "['elio', 1]",
+            "['elio', '--select={file}']",
+            "['elio', '{dir}', '{file}']",
+            "['elio', '{file}', '{file}']",
+            r#"["el\u0000io", "{file}"]"#,
+        ] {
+            let input = format!("[recording]\nreveal_command = {invalid}");
+            assert!(RecordingConfig::parse(&input).is_err(), "{input}");
+            assert_eq!(
+                validate_all(&input)[0].field.as_deref(),
+                Some("recording.reveal_command")
+            );
+        }
     }
 
     #[test]
@@ -463,6 +537,7 @@ mod tests {
                 "recording.notify_on_save",
             ),
             ("[recording]\nunknown = true", "recording.unknown"),
+            ("[recording]\ncopy_on_save = 1", "recording.copy_on_save"),
             ("[recording]\nhud = true", "recording.hud"),
             ("[recording.hud]\ntimer = 'on'", "recording.hud.timer"),
             ("[recording.hud]\ncorners = 0", "recording.hud.corners"),
